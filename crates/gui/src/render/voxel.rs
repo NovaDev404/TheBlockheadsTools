@@ -1,4 +1,4 @@
-use super::{super::gpu::voxel_util, GeometryBuffer, Texture, VoxelType};
+use super::{GeometryBuffer, Texture, VoxelType};
 use eframe::wgpu::{self, util::DeviceExt};
 
 // Raymarch voxel renderer
@@ -23,6 +23,7 @@ impl VoxelRenderer {
         device: &wgpu::Device,
         camera_buf: &wgpu::Buffer,
         world_dim_x_buf: wgpu::Buffer,
+        voxel_buf: wgpu::Buffer,
         selected_block_buf: &wgpu::Buffer,
         hover_on_block_buf: &wgpu::Buffer,
         hover_on_id_buf: &wgpu::Buffer,
@@ -309,7 +310,6 @@ impl VoxelRenderer {
                 ],
             });
 
-        let voxel_buf = voxel_util::create_buffer(device, Self::DEFAULT_WORLD_WIDTH_CHUNK as usize);
         let voxel_bind_group =
             Self::create_voxel_bind_group(device, &voxel_bind_group_layout, &voxel_buf);
 

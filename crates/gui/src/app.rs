@@ -31,6 +31,21 @@ use the_blockheads_tools_lib::{
         dynamic_world::{ChunkDynamicObjects, DynamicWorld},
     },
 };
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+unsafe extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = worldEditorServerStatus)]
+    fn world_editor_server_status() -> String;
+
+    #[wasm_bindgen(js_namespace = window, js_name = worldEditorSave)]
+    fn world_editor_save(data: &[u8]) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = window, js_name = worldEditorLoadError)]
+    fn world_editor_load_error(error_message: &str);
+}
 
 enum ReaderState {
     #[cfg(not(target_arch = "wasm32"))]
@@ -61,15 +76,6 @@ impl FileReader {
                 sender: tx,
                 receiver: rx,
             },
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn set_open_path(&mut self, new_open_path: Option<PathBuf>) {
-        match &mut self.state {
-            ReaderState::Native { open_path } => {
-                *open_path = new_open_path;
-            }
         }
     }
 
@@ -220,22 +226,6 @@ impl ChunkCache {
         self.decompressed_chunks.get_mut(&chunk_coord)
     }
 
-    fn get_or_create_chunk_mut<'a>(
-        &'a mut self,
-        chunk_coord: ChunkCoord,
-        world_db: &WorldDb,
-    ) -> &'a mut Chunk {
-        self.decompressed_chunks
-            .entry(chunk_coord)
-            .or_insert_with(|| {
-                world_db
-                    .chunks
-                    .chunk_at(chunk_coord)
-                    .and_then(|c| c.decompress().ok())
-                    .unwrap_or_else(Chunk::new_empty)
-            })
-    }
-
     fn flush(&mut self, world_db: &mut WorldDb) {
         for (coord, chunk) in self.decompressed_chunks.drain() {
             if let Ok(compressed) = chunk.compress() {
@@ -377,14 +367,29 @@ pub struct EditorApp {
     file_reader: FileReader,
     load_err: Option<EditorAppError>,
     save_err: Option<EditorAppError>,
+    #[cfg(target_arch = "wasm32")]
+    save_status: Arc<Mutex<Option<String>>>,
 
     world_viewport_rect: Rect,
     mouse_pos: Option<(f32, f32)>,
     render_settings: RenderSettings,
+    hd_textures_changed: bool,
+    notice: Option<(String, f64)>,
 }
 
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext) -> Self {
+        Self::new_internal(cc)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn with_initial_data(cc: &eframe::CreationContext, data: Vec<u8>) -> Self {
+        let app = Self::new_internal(cc);
+        app.file_reader.get_sender().send(data).ok();
+        app
+    }
+
+    fn new_internal(cc: &eframe::CreationContext) -> Self {
         let state = cc
             .wgpu_render_state
             .as_ref()
@@ -393,6 +398,7 @@ impl EditorApp {
 
         let camera = Camera::default();
         let interaction_state = InteractionState::default();
+        let render_settings = RenderSettings::default();
         let render_resources = RenderResources::new(
             state,
             camera.create_buffer(device),
@@ -405,6 +411,7 @@ impl EditorApp {
                 .uniform()
                 .create_buffer(device),
             interaction_state.hover_on_dyn_obj_id.clone(),
+            render_settings.hd_textures,
         );
 
         state
@@ -430,6 +437,8 @@ impl EditorApp {
             file_reader: FileReader::new(),
             load_err: None,
             save_err: None,
+            #[cfg(target_arch = "wasm32")]
+            save_status: Arc::new(Mutex::new(None)),
 
             world_viewport_rect: Rect::from_x_y_ranges(
                 0.0..=GeometryBuffer::DEFAULT_WIDTH as f32,
@@ -437,6 +446,8 @@ impl EditorApp {
             ),
             mouse_pos: None,
             render_settings: RenderSettings::default(),
+            hd_textures_changed: false,
+            notice: None,
         }
     }
 
@@ -457,7 +468,7 @@ impl EditorApp {
 
         // By default we look at start portal, wrapped into [0, world_width)
         let wrapped_spawn_x = (spawn_x as f32).rem_euclid(world_block_width);
-        *self.camera.world_offset_mut() = glam::Vec3::new(wrapped_spawn_x, spawn_y as f32, 5.0);
+        *self.camera.world_offset_mut() = glam::Vec3::new(wrapped_spawn_x, spawn_y as f32, 20.0);
 
         // Only allocate a new voxel buffer when the new world is wider than the current one.
         // Reusing the existing (larger) buffer avoids a VRAM allocation on every world load.
@@ -503,91 +514,87 @@ impl EditorApp {
     }
 
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("Open").clicked() {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        self.file_reader
-                            .set_open_path(rfd::FileDialog::new().pick_file());
-                    }
-
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let sender = self.file_reader.get_sender();
-                        let task = rfd::AsyncFileDialog::new().pick_file();
-                        let ctx = ui.ctx().clone();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            if let Some(file) = task.await {
-                                let bytes = file.read().await;
-                                let _ = sender.send(bytes);
-                                ctx.request_repaint();
-                            }
-                        })
-                    }
-                }
-                let mut arch = None;
-                ui.menu_button("Save As", |ui| {
-                    if ui
-                        .button("32-bit")
-                        .on_hover_text("Save as 32 bit LMDB file, usually for client.")
-                        .clicked()
-                    {
-                        arch = Some(DynArch::Arch32);
-                    }
-                    if ui
-                        .button("64-bit")
-                        .on_hover_text("Save as 64 bit LMDB file, usually for server.")
-                        .clicked()
-                    {
-                        arch = Some(DynArch::Arch64);
-                    }
-                });
-                if let Some(arch) = arch
-                        // TODO if world_db is empty we should return as error
-                        && let Some(world_db) = self.world_db.as_mut()
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked()
+                && let Some(world_db) = self.world_db.as_mut()
+            {
+                self.chunk_cache.flush(world_db);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(save_path) = rfd::FileDialog::new().pick_folder()
+                    && let Err(e) = world_db
+                        .to_path(save_path, DynArch::Arch64, true)
+                        .context(SaveWorldDbSnafu)
                 {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        if let Some(save_path) = rfd::FileDialog::new().pick_folder() {
-                            self.chunk_cache.flush(world_db);
-                            if let Err(e) = world_db
-                                .to_path(save_path, arch, true)
-                                .context(SaveWorldDbSnafu)
-                            {
-                                // TODO allow user select arch
-                                self.save_err = Some(e);
-                            }
-                        }
-                    }
+                    self.save_err = Some(e);
+                }
 
-                    #[cfg(target_arch = "wasm32")]
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let mut out_bytes = Vec::new();
+                    match world_db
+                        .write_to(&mut out_bytes, DynArch::Arch64)
+                        .context(SaveWorldDbSnafu)
                     {
-                        self.chunk_cache.flush(world_db);
-                        let mut out_bytes = Vec::new();
-                        match world_db
-                            .write_to(&mut out_bytes, arch)
-                            .context(SaveWorldDbSnafu)
-                        {
-                            Ok(()) => {
-                                let task = rfd::AsyncFileDialog::new()
-                                    .set_file_name("data.mdb")
-                                    .save_file();
-                                let ctx = ui.ctx().clone();
-                                wasm_bindgen_futures::spawn_local(async move {
-                                    if let Some(file) = task.await {
-                                        let _ = file.write(&out_bytes).await;
-                                        ctx.request_repaint();
-                                    }
-                                })
-                            }
-                            Err(e) => {
-                                self.save_err = Some(e);
-                            }
+                        Ok(()) => {
+                            let ctx = ui.ctx().clone();
+                            let save_status = self.save_status.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let result = wasm_bindgen_futures::JsFuture::from(
+                                    world_editor_save(&out_bytes),
+                                )
+                                .await;
+                                let message = match result {
+                                    Ok(value) => value
+                                        .as_string()
+                                        .unwrap_or_else(|| "World saved.".to_owned()),
+                                    Err(error) => error
+                                        .as_string()
+                                        .unwrap_or_else(|| "Save failed.".to_owned()),
+                                };
+                                *save_status.lock().unwrap() = Some(message);
+                                ctx.request_repaint();
+                            });
                         }
+                        Err(e) => self.save_err = Some(e),
                     }
                 }
-            });
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                let status = world_editor_server_status();
+                if !matches!(
+                    status.as_str(),
+                    "stopped" | "exited" | "not_started" | "not_managed"
+                ) {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        format!("Cannot save unless the server is off (status: {status})."),
+                    );
+                }
+                if let Some(message) = self.save_status.lock().unwrap().as_ref() {
+                    let color = if message.starts_with("Save failed") {
+                        egui::Color32::LIGHT_RED
+                    } else {
+                        egui::Color32::LIGHT_GREEN
+                    };
+                    ui.colored_label(color, message);
+                }
+            }
+
+            if ui.button("Reset Camera").clicked() {
+                if let Some(world_db) = self.world_db.as_ref() {
+                    let spawn_x = world_db.main.world_v2.start_portal_pos_x;
+                    let spawn_y = world_db.main.world_v2.start_portal_pos_y - 1;
+                    let world_width_macro = world_db.main.world_v2.world_width_macro;
+                    let world_block_width = world_width_macro * Chunk::NUM_BLOCK_PER_ROW as u32;
+                    let wrapped_spawn_x = (spawn_x as f32).rem_euclid(world_block_width as f32);
+                    *self.camera.world_offset_mut() =
+                        glam::Vec3::new(wrapped_spawn_x, spawn_y as f32, 20.0);
+                } else {
+                    *self.camera.world_offset_mut() = glam::Vec3::new(0.0, 0.0, 20.0);
+                }
+            }
 
             ui.separator();
             ui.toggle_value(&mut self.render_settings.show_grid, "Grid");
@@ -641,7 +648,12 @@ impl EditorApp {
                     self.open_world_db(bytes, &state.device, &state.queue, r)
                 })
         {
+            let error_message = e.to_string();
             self.load_err = Some(e);
+            #[cfg(target_arch = "wasm32")]
+            world_editor_load_error(&error_message);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = error_message;
         }
     }
 
@@ -765,6 +777,13 @@ impl EditorApp {
                     &mut self.render_settings.enable_cyclic,
                     "Enable Cyclic World",
                 );
+                let hd_changed = ui
+                    .checkbox(&mut self.render_settings.hd_textures, "HD Textures")
+                    .changed();
+
+                if hd_changed {
+                    self.hd_textures_changed = true;
+                }
 
                 ui.separator();
                 ui.add(
@@ -805,13 +824,15 @@ impl EditorApp {
     }
 
     fn update_camera_pos(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
+        let multi_touch = ui.input(|input| input.multi_touch());
         let viewport_size = (
             self.world_viewport_rect.width(),
             self.world_viewport_rect.height(),
         );
 
-        if ((matches!(self.mode, Mode::View) && response.dragged_by(egui::PointerButton::Primary))
-            || (matches!(self.mode, Mode::Pen) && response.dragged_by(egui::PointerButton::Middle)))
+        if multi_touch.is_none()
+            && ((matches!(self.mode, Mode::View) && response.dragged_by(egui::PointerButton::Primary))
+                || (matches!(self.mode, Mode::Pen) && response.dragged_by(egui::PointerButton::Middle)))
             && let Some(cur_pos) = response.interact_pointer_pos()
         {
             let delta = response.drag_delta();
@@ -842,6 +863,19 @@ impl EditorApp {
                     scroll_y,
                 );
             }
+        }
+
+        if let Some(multi_touch) = multi_touch
+            && self.world_viewport_rect.contains(multi_touch.center_pos)
+            && multi_touch.zoom_delta.is_finite()
+            && multi_touch.zoom_delta > 0.0
+            && (multi_touch.zoom_delta - 1.0).abs() > f32::EPSILON
+        {
+            self.camera.handle_pinch_zoom(
+                (multi_touch.center_pos - self.world_viewport_rect.min).into(),
+                viewport_size,
+                multi_touch.zoom_delta,
+            );
         }
 
         // Wrap camera X cyclically when cyclic mode is enabled and a world is loaded
@@ -891,6 +925,13 @@ impl EditorApp {
         });
     }
 
+    fn is_chunk_loaded(&self, block_coord: BlockCoord) -> bool {
+        self.world_db.as_ref().is_some_and(|world_db| {
+            let chunk_coord: ChunkCoord = block_coord.into();
+            world_db.chunks.chunk_at(chunk_coord).is_some()
+        })
+    }
+
     fn handle_pen_mode_input(&mut self, response: &egui::Response) {
         if matches!(self.mode, Mode::Pen)
             && let Some(world_db) = self.world_db.as_mut()
@@ -916,14 +957,22 @@ impl EditorApp {
                             || response.drag_started_by(egui::PointerButton::Primary)
                             || response.dragged_by(egui::PointerButton::Primary)
                         {
-                            let chunk = self
-                                .chunk_cache
-                                .get_or_create_chunk_mut(block_coord.into(), world_db);
-                            let chunk_block_coord: ChunkBlockCoord = block_coord.into();
-                            let mut chunk_view_mut = chunk.view_mut();
-                            let mut block = chunk_view_mut.block_at_mut(chunk_block_coord);
-                            *block.as_mut_bytes() = *primary_block_data.as_bytes();
-                            self.chunk_cache.mark_voxel_outdated(block_coord);
+                            if let Some(chunk) = self.chunk_cache.get_chunk_mut(
+                                block_coord.into(),
+                                world_db,
+                            ) {
+                                let chunk_block_coord: ChunkBlockCoord = block_coord.into();
+                                let mut chunk_view_mut = chunk.view_mut();
+                                let mut block = chunk_view_mut.block_at_mut(chunk_block_coord);
+                                *block.as_mut_bytes() = *primary_block_data.as_bytes();
+                                self.chunk_cache.mark_voxel_outdated(block_coord);
+                            } else {
+                                self.notice = Some((
+                                    "This chunk isn't loaded yet. Load the chunk before editing it."
+                                        .to_owned(),
+                                    response.ctx.input(|i| i.time),
+                                ));
+                            }
                         }
                         if response.clicked_by(egui::PointerButton::Middle)
                             && let Some(chunk) =
@@ -938,14 +987,22 @@ impl EditorApp {
                             || response.drag_started_by(egui::PointerButton::Secondary)
                             || response.dragged_by(egui::PointerButton::Secondary)
                         {
-                            let chunk = self
-                                .chunk_cache
-                                .get_or_create_chunk_mut(block_coord.into(), world_db);
-                            let chunk_block_coord: ChunkBlockCoord = block_coord.into();
-                            let mut chunk_view_mut = chunk.view_mut();
-                            let mut block = chunk_view_mut.block_at_mut(chunk_block_coord);
-                            *block.as_mut_bytes() = *secondary_block_data.as_bytes();
-                            self.chunk_cache.mark_voxel_outdated(block_coord);
+                            if let Some(chunk) = self.chunk_cache.get_chunk_mut(
+                                block_coord.into(),
+                                world_db,
+                            ) {
+                                let chunk_block_coord: ChunkBlockCoord = block_coord.into();
+                                let mut chunk_view_mut = chunk.view_mut();
+                                let mut block = chunk_view_mut.block_at_mut(chunk_block_coord);
+                                *block.as_mut_bytes() = *secondary_block_data.as_bytes();
+                                self.chunk_cache.mark_voxel_outdated(block_coord);
+                            } else {
+                                self.notice = Some((
+                                    "This chunk isn't loaded yet. Load the chunk before editing it."
+                                        .to_owned(),
+                                    response.ctx.input(|i| i.time),
+                                ));
+                            }
                         }
                     }
                 }
@@ -1038,6 +1095,21 @@ impl EditorApp {
 
     fn update_outdated_voxel_mesh(&mut self, frame: &eframe::Frame) {
         if let Some(state) = frame.wgpu_render_state() {
+            // Handle HD texture changes
+            if self.hd_textures_changed {
+                let mut write_renderer = state.renderer.write();
+                let r = write_renderer
+                    .callback_resources
+                    .get_mut::<RenderResources>()
+                    .expect("should have render resources");
+                r.recreate_with_hd_textures(
+                    &state.device,
+                    &state.queue,
+                    self.render_settings.hd_textures,
+                );
+                self.hd_textures_changed = false;
+            }
+
             let read_renderer = state.renderer.read();
             let r = read_renderer
                 .callback_resources
@@ -1174,6 +1246,19 @@ impl EditorApp {
                 render_settings: self.render_settings,
             },
         ));
+
+        if let Some(InteractionTarget::Block(block_coord)) = self.interaction_state.hover
+            && !self.is_chunk_loaded(block_coord)
+            && let Some(pos) = response.hover_pos()
+        {
+            ui.painter().text(
+                pos + egui::vec2(14.0, -14.0),
+                egui::Align2::LEFT_BOTTOM,
+                "Chunk not loaded",
+                egui::FontId::proportional(14.0),
+                egui::Color32::YELLOW,
+            );
+        }
     }
 
     fn render_error_windows(&mut self, ctx: &egui::Context) {
@@ -1517,6 +1602,24 @@ impl EditorApp {
             });
     }
 
+    fn render_notice_window(&mut self, ctx: &egui::Context) {
+        if let Some((_, timestamp)) = self.notice {
+            let now = ctx.input(|i| i.time);
+            if now - timestamp > 4.0 {
+                self.notice = None;
+            }
+        }
+        if let Some((message, _)) = &self.notice {
+            egui::Window::new("Notice")
+                .id("notice_window".into())
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(message);
+                });
+        }
+    }
+
     fn render_world_info_window(&mut self, ctx: &egui::Context) {
         if let Some(world_db) = self.world_db.as_mut() {
             let mut context = DwUiContext::default();
@@ -1546,6 +1649,7 @@ impl eframe::App for EditorApp {
         self.render_settings_window(ctx);
         self.render_world_info_window(ctx);
         self.render_error_windows(ctx);
+        self.render_notice_window(ctx);
         self.render_selected_block_info_window(ctx);
         self.render_selected_dyn_obj_info_window(ctx, frame);
         if self.mode == Mode::Pen {

@@ -165,7 +165,14 @@ fn get_atlas_uv(voxel_type: u32, hit_face_id: u32, uv_on_face: vec2<f32>) -> vec
     let tile_x = f32(tile_index % TILES_PER_ROW);
     let tile_y = f32(tile_index / TILES_PER_ROW);
     let uv_min_tile = vec2<f32>(tile_x * TILE_SIZE_UV, tile_y * TILE_SIZE_UV);
-    return uv_min_tile + uv_on_face * TILE_SIZE_UV;
+    let tile_size = vec2<f32>(TILE_SIZE_UV);
+    let half_texel_in_tile = 0.5 / (vec2<f32>(textureDimensions(texture_atlas)) * tile_size);
+    let clamped_uv = clamp(
+        uv_on_face,
+        half_texel_in_tile,
+        vec2<f32>(1.0) - half_texel_in_tile,
+    );
+    return uv_min_tile + clamped_uv * tile_size;
 }
 
 fn sample_texture_by_face(voxel_type: u32, hit_face_id: u32, uv_on_face: vec2<f32>) -> vec4<f32> {
