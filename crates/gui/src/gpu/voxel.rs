@@ -144,10 +144,14 @@ pub enum VoxelType {
     AnyDeadTreeLeaf = 135,
     AnyDeadTreeTrunk = 136,
     GoldChest = 137,
+    // Synthetic type (not a real block): marks the background layer of loaded
+    // chunks whose block background is air, rendered as sky blue. Unloaded
+    // chunks keep VoxelType::Air and stay black.
+    Sky = 138,
 }
 
 impl VoxelType {
-    pub const MAX_VALUE: u16 = 138;
+    pub const MAX_VALUE: u16 = 139;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -421,6 +425,7 @@ impl VoxelType {
                 top: ChestGoldTop,
                 side: ChestGold,
             },
+            Self::Sky => All(Air),
         }
     }
 }
@@ -599,6 +604,9 @@ pub mod voxel_util {
                 let mut bg_type = VoxelType::bg_from_block(block);
                 if bg_type == VoxelType::Air && fg_type != VoxelType::Air {
                     bg_type = fg_type;
+                }
+                if bg_type == VoxelType::Air {
+                    bg_type = VoxelType::Sky;
                 }
                 let index = (y * Chunk::NUM_BLOCK_PER_ROW + x) * NUM_VOXEL_DEPTH;
                 chunk_voxel[index] = bg_type;

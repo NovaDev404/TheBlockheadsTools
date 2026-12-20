@@ -1,4 +1,5 @@
 use super::{
+    diff::{BlockEditState, DiffStack, DwOp, EditDiff},
     dw_impl::{DwUiContext, InfoUi, ObjFlags, block_content_type_drop_menu, block_type_drop_menu},
     fps_counter::FpsCounter,
     gpu::{
@@ -23,7 +24,10 @@ use std::{
 use the_blockheads_tools_lib::{
     DynArch,
     game::{
-        block::{Block, BlockContentType, BlockMut, BlockType, BlockViewMut, NUM_BYTES_PER_BLOCK},
+        block::{
+            Block, BlockBytes, BlockContentType, BlockMut, BlockType, BlockViewMut,
+            NUM_BYTES_PER_BLOCK,
+        },
         chunk::{Chunk, Chunks},
         coord::{BlockCoord, ChunkBlockCoord, ChunkCoord},
         db::world_db::{WorldDb, WorldDbError},
@@ -185,7 +189,7 @@ impl InteractionState {
 }
 
 #[derive(Default)]
-struct ChunkCache {
+pub(crate) struct ChunkCache {
     // We can easily add eviction support here if memory usage becomes a concern.
     decompressed_chunks: HashMap<ChunkCoord, Chunk>,
     voxel_outdated: HashSet<ChunkCoord>,
@@ -203,15 +207,15 @@ impl ChunkCache {
         self.mesh_outdated.clear();
     }
 
-    fn mark_voxel_outdated<I: Into<ChunkCoord>>(&mut self, chunk_coord: I) {
+    pub(crate) fn mark_voxel_outdated<I: Into<ChunkCoord>>(&mut self, chunk_coord: I) {
         self.voxel_outdated.insert(chunk_coord.into());
     }
 
-    fn mark_mesh_outdated<I: Into<ChunkCoord>>(&mut self, chunk_coord: I) {
+    pub(crate) fn mark_mesh_outdated<I: Into<ChunkCoord>>(&mut self, chunk_coord: I) {
         self.mesh_outdated.insert(chunk_coord.into());
     }
 
-    fn get_chunk_mut<'a>(
+    pub(crate) fn get_chunk_mut<'a>(
         &'a mut self,
         chunk_coord: ChunkCoord,
         world_db: &WorldDb,
@@ -275,18 +279,32 @@ enum Mode {
 
     // drag: draw blocks
     // hover: hover on block / dw object
-    // left click: select block / dw object, if none then draw block A / add dw object
+    // left click: select block / dw object, if none then edit block / add dw object
     // middle click: sample block / dw object as reference
-    // right click: draw block B / delete dw_object
+    // right click: apply the opposite edit action / delete dw_object
     // scroll: zoom in / out
-    Pen,
+    Edit,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-enum PenDrawTarget {
+enum EditDrawTarget {
     #[default]
     Block,
     DwObj,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum EditDrawShape {
+    #[default]
+    Pen,
+    Rect,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum EditAction {
+    #[default]
+    Draw,
+    Erase,
 }
 
 #[derive(Debug, Clone)]
@@ -315,37 +333,27 @@ impl BlockData {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum PrimaryTarget {
-    #[default]
-    A,
-    B,
-}
-
 #[derive(Debug, Clone)]
-struct PenModeSettings {
-    block_a: BlockData,
-    block_b: BlockData,
-    // primary => binds to left click, not primary => binds to right click
-    primary_block: PrimaryTarget,
+struct EditModeSettings {
+    block: BlockData,
+    erase_block: BlockData,
     dyn_obj: AnyDynamicObject,
     dyn_obj_snap: bool,
-    target: PenDrawTarget,
+    target: EditDrawTarget,
+    shape: EditDrawShape,
+    action: EditAction,
 }
 
-impl Default for PenModeSettings {
+impl Default for EditModeSettings {
     fn default() -> Self {
         Self {
-            block_a: BlockData::new(
-                BlockType::Stone,
-                BlockType::Wood,
-                BlockContentType::TitaniumOre,
-            ),
-            block_b: BlockData::new(BlockType::Air, BlockType::Air, BlockContentType::Nothing),
-            primary_block: PrimaryTarget::default(),
+            block: BlockData::new(BlockType::Dirt, BlockType::Dirt, BlockContentType::Nothing),
+            erase_block: BlockData::new(BlockType::Air, BlockType::Air, BlockContentType::Nothing),
             dyn_obj: AnyDynamicObject::default(),
             dyn_obj_snap: true,
-            target: PenDrawTarget::default(),
+            target: EditDrawTarget::default(),
+            shape: EditDrawShape::default(),
+            action: EditAction::default(),
         }
     }
 }
@@ -360,7 +368,13 @@ pub struct EditorApp {
     show_world_info: bool,
     fps_counter: FpsCounter,
     mode: Mode,
-    pen_mode_settings: PenModeSettings,
+    edit_mode_settings: EditModeSettings,
+    edit_rect_drag_primary: Option<BlockCoord>,
+    edit_rect_drag_secondary: Option<BlockCoord>,
+    edit_diff_stack: DiffStack<EditDiff>,
+    edit_pending: EditDiff,
+    edit_pending_last_change: f64,
+    blockheads_gpu_dirty: bool,
 
     interaction_state: InteractionState,
 
@@ -430,7 +444,13 @@ impl EditorApp {
             show_world_info: false,
             fps_counter: FpsCounter::new(2.0),
             mode: Mode::default(),
-            pen_mode_settings: PenModeSettings::default(),
+            edit_mode_settings: EditModeSettings::default(),
+            edit_rect_drag_primary: None,
+            edit_rect_drag_secondary: None,
+            edit_diff_stack: DiffStack::new(Some(100)),
+            edit_pending: EditDiff::default(),
+            edit_pending_last_change: 0.0,
+            blockheads_gpu_dirty: false,
 
             interaction_state,
 
@@ -509,6 +529,8 @@ impl EditorApp {
         self.world_db = Some(world_db);
         self.interaction_state.clear();
         self.chunk_cache.clear();
+        self.edit_pending = EditDiff::default();
+        self.edit_diff_stack = DiffStack::new(Some(100));
 
         Ok(())
     }
@@ -582,6 +604,21 @@ impl EditorApp {
                 }
             }
 
+            if ui
+                .add_enabled(self.edit_diff_stack.can_undo(), egui::Button::new("Undo"))
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                self.undo_edit();
+            }
+            if ui
+                .add_enabled(self.edit_diff_stack.can_redo(), egui::Button::new("Redo"))
+                .on_hover_text("Ctrl+Y")
+                .clicked()
+            {
+                self.redo_edit();
+            }
+
             if ui.button("Reset Camera").clicked() {
                 if let Some(world_db) = self.world_db.as_ref() {
                     let spawn_x = world_db.main.world_v2.start_portal_pos_x;
@@ -609,10 +646,10 @@ impl EditorApp {
                 self.mode = Mode::View;
             }
             if ui
-                .toggle_value(&mut (self.mode == Mode::Pen), "Pen")
+                .toggle_value(&mut (self.mode == Mode::Edit), "Edit")
                 .changed()
             {
-                self.mode = Mode::Pen;
+                self.mode = Mode::Edit;
             }
 
             ui.separator();
@@ -831,8 +868,10 @@ impl EditorApp {
         );
 
         if multi_touch.is_none()
-            && ((matches!(self.mode, Mode::View) && response.dragged_by(egui::PointerButton::Primary))
-                || (matches!(self.mode, Mode::Pen) && response.dragged_by(egui::PointerButton::Middle)))
+            && ((matches!(self.mode, Mode::View)
+                && response.dragged_by(egui::PointerButton::Primary))
+                || (matches!(self.mode, Mode::Edit)
+                    && response.dragged_by(egui::PointerButton::Middle)))
             && let Some(cur_pos) = response.interact_pointer_pos()
         {
             let delta = response.drag_delta();
@@ -932,133 +971,254 @@ impl EditorApp {
         })
     }
 
-    fn handle_pen_mode_input(&mut self, response: &egui::Response) {
-        if matches!(self.mode, Mode::Pen)
-            && let Some(world_db) = self.world_db.as_mut()
-        {
-            match self.pen_mode_settings.target {
-                PenDrawTarget::Block => {
-                    let (primary_block_data, secondary_block_data) =
-                        match self.pen_mode_settings.primary_block {
-                            PrimaryTarget::A => (
-                                &mut self.pen_mode_settings.block_a,
-                                &self.pen_mode_settings.block_b,
-                            ),
-                            PrimaryTarget::B => (
-                                &mut self.pen_mode_settings.block_b,
-                                &self.pen_mode_settings.block_a,
-                            ),
-                        };
-
-                    if let Some(InteractionTarget::Block(block_coord)) =
-                        self.interaction_state.hover
-                    {
-                        if response.clicked_by(egui::PointerButton::Primary)
-                            || response.drag_started_by(egui::PointerButton::Primary)
-                            || response.dragged_by(egui::PointerButton::Primary)
-                        {
-                            if let Some(chunk) = self.chunk_cache.get_chunk_mut(
-                                block_coord.into(),
-                                world_db,
-                            ) {
-                                let chunk_block_coord: ChunkBlockCoord = block_coord.into();
-                                let mut chunk_view_mut = chunk.view_mut();
-                                let mut block = chunk_view_mut.block_at_mut(chunk_block_coord);
-                                *block.as_mut_bytes() = *primary_block_data.as_bytes();
-                                self.chunk_cache.mark_voxel_outdated(block_coord);
-                            } else {
-                                self.notice = Some((
-                                    "This chunk isn't loaded yet. Load the chunk before editing it."
-                                        .to_owned(),
-                                    response.ctx.input(|i| i.time),
-                                ));
-                            }
-                        }
-                        if response.clicked_by(egui::PointerButton::Middle)
-                            && let Some(chunk) =
-                                self.chunk_cache.get_chunk_mut(block_coord.into(), world_db)
-                        {
-                            let chunk_view = chunk.view();
-                            let chunk_block_coord: ChunkBlockCoord = block_coord.into();
-                            let block_view = chunk_view.block_at(chunk_block_coord);
-                            *primary_block_data = BlockData::from_bytes(*block_view.as_bytes());
-                        }
-                        if response.clicked_by(egui::PointerButton::Secondary)
-                            || response.drag_started_by(egui::PointerButton::Secondary)
-                            || response.dragged_by(egui::PointerButton::Secondary)
-                        {
-                            if let Some(chunk) = self.chunk_cache.get_chunk_mut(
-                                block_coord.into(),
-                                world_db,
-                            ) {
-                                let chunk_block_coord: ChunkBlockCoord = block_coord.into();
-                                let mut chunk_view_mut = chunk.view_mut();
-                                let mut block = chunk_view_mut.block_at_mut(chunk_block_coord);
-                                *block.as_mut_bytes() = *secondary_block_data.as_bytes();
-                                self.chunk_cache.mark_voxel_outdated(block_coord);
-                            } else {
-                                self.notice = Some((
-                                    "This chunk isn't loaded yet. Load the chunk before editing it."
-                                        .to_owned(),
-                                    response.ctx.input(|i| i.time),
-                                ));
-                            }
+    // Fills every block in the (inclusive) rectangle between `start` and `end`
+    // with `data`. Returns true if at least one chunk was written to.
+    // When `stroke` is given, every written block is recorded into it so the
+    // whole stroke can later be pushed onto the undo stack.
+    fn fill_block_rect(
+        chunk_cache: &mut ChunkCache,
+        world_db: &WorldDb,
+        start: BlockCoord,
+        end: BlockCoord,
+        data: &[u8; NUM_BYTES_PER_BLOCK],
+        pending: &mut EditDiff,
+    ) -> bool {
+        let (x0, x1) = (start.x().min(end.x()), start.x().max(end.x()));
+        let (y0, y1) = (start.y().min(end.y()), start.y().max(end.y()));
+        let mut written = false;
+        for cx in (x0 >> 5)..=(x1 >> 5) {
+            for cy in ((y0 >> 5) as u8)..=((y1 >> 5) as u8) {
+                let Ok(chunk_coord) = ChunkCoord::new(cx, cy) else {
+                    continue;
+                };
+                let bx0 = x0.max(cx << 5);
+                let bx1 = x1.min((cx << 5) | 31);
+                let by0 = y0.max((cy as u16) << 5);
+                let by1 = y1.min(((cy as u16) << 5) | 31);
+                {
+                    let Some(chunk) = chunk_cache.get_chunk_mut(chunk_coord, world_db) else {
+                        continue;
+                    };
+                    let mut chunk_view_mut = chunk.view_mut();
+                    for x in bx0..=bx1 {
+                        for y in by0..=by1 {
+                            let chunk_block_coord =
+                                ChunkBlockCoord::new((x & 31) as u8, (y & 31) as u8)
+                                    .expect("masked coord is always in range");
+                            let mut block = chunk_view_mut.block_at_mut(chunk_block_coord);
+                            let pos =
+                                BlockCoord::new(x, y).expect("coord is within a valid block range");
+                            pending.record_block(pos, block.to_owned(), *data);
+                            *block.as_mut_bytes() = *data;
                         }
                     }
                 }
-                PenDrawTarget::DwObj => {
-                    let dw = &mut world_db.dw;
-                    if response.clicked_by(egui::PointerButton::Primary) {
-                        match self.interaction_state.hover {
-                            Some(InteractionTarget::DynamicObject { .. }) => {
-                                self.interaction_state.copy_hover_to_select();
-                            }
-                            Some(InteractionTarget::Block(_)) | None => {
-                                if let Some(pos) = response.hover_pos()
-                                    && let [x, y] = self
-                                        .camera
-                                        .mouse_at(
-                                            (pos - self.world_viewport_rect.min).into(),
-                                            self.world_viewport_rect.size().into(),
-                                        )
-                                        .to_array()
-                                    && let Ok(block_coord) =
-                                        BlockCoord::new(x.floor() as u32, y.floor() as u16)
-                                {
-                                    let entry = dw.entry(block_coord);
-                                    let chunk_dyn_objs =
-                                        entry.or_insert_with(ChunkDynamicObjects::default);
-                                    let mut dyn_obj = self.pen_mode_settings.dyn_obj.clone();
-                                    match self.pen_mode_settings.dyn_obj_snap {
-                                        true => dyn_obj.set_pos((block_coord.x(), block_coord.y())),
-                                        false => dyn_obj.set_float_pos([x, y]),
-                                    }
-                                    dyn_obj.set_unique_id(
-                                        world_db.main.dynamic_world_v2.new_unique_id(),
+                chunk_cache.mark_voxel_outdated(chunk_coord);
+                written = true;
+            }
+        }
+        written
+    }
+
+    fn handle_edit_mode_input(&mut self, response: &egui::Response) {
+        if matches!(self.mode, Mode::Edit)
+            && let Some(world_db) = self.world_db.as_mut()
+        {
+            match self.edit_mode_settings.target {
+                EditDrawTarget::Block => {
+                    let hover_block = match self.interaction_state.hover {
+                        Some(InteractionTarget::Block(coord)) => Some(coord),
+                        _ => None,
+                    };
+
+                    if let Some(block_coord) = hover_block
+                        && response.clicked_by(egui::PointerButton::Middle)
+                        && let Some(chunk) =
+                            self.chunk_cache.get_chunk_mut(block_coord.into(), world_db)
+                    {
+                        let chunk_view = chunk.view();
+                        let chunk_block_coord: ChunkBlockCoord = block_coord.into();
+                        let block_view = chunk_view.block_at(chunk_block_coord);
+                        self.edit_mode_settings.block =
+                            BlockData::from_bytes(*block_view.as_bytes());
+                    }
+
+                    let (primary_bytes, secondary_bytes) = match self.edit_mode_settings.action {
+                        EditAction::Draw => (
+                            self.edit_mode_settings.block.as_bytes(),
+                            self.edit_mode_settings.erase_block.as_bytes(),
+                        ),
+                        EditAction::Erase => (
+                            self.edit_mode_settings.erase_block.as_bytes(),
+                            self.edit_mode_settings.block.as_bytes(),
+                        ),
+                    };
+
+                    let mut recorded = false;
+                    match self.edit_mode_settings.shape {
+                        EditDrawShape::Pen => {
+                            let Some(block_coord) = hover_block else {
+                                return;
+                            };
+                            for (button, bytes) in [
+                                (egui::PointerButton::Primary, primary_bytes),
+                                (egui::PointerButton::Secondary, secondary_bytes),
+                            ] {
+                                let paint = response.clicked_by(button)
+                                    || response.drag_started_by(button)
+                                    || response.dragged_by(button);
+                                let wrote = paint
+                                    && Self::fill_block_rect(
+                                        &mut self.chunk_cache,
+                                        world_db,
+                                        block_coord,
+                                        block_coord,
+                                        bytes,
+                                        &mut self.edit_pending,
                                     );
-                                    // TODO: it's not clear if we should reuse AnyDynamicObject for both item and pen mode
-                                    // e.g. no item can ever hold "gatherBlock" object
-                                    // potentially need a dedicated type, for now we stick to AnyDynamicObject
-                                    chunk_dyn_objs.insert(dyn_obj);
-                                    self.chunk_cache.mark_mesh_outdated(block_coord);
+                                recorded |= wrote;
+                                if paint && !wrote {
+                                    self.notice = Some((
+                                        "This chunk isn't loaded yet. Load the chunk before editing it."
+                                            .to_owned(),
+                                        response.ctx.input(|i| i.time),
+                                    ));
+                                }
+                            }
+                        }
+                        EditDrawShape::Rect => {
+                            for (button, bytes, rect_start) in [
+                                (
+                                    egui::PointerButton::Primary,
+                                    primary_bytes,
+                                    &mut self.edit_rect_drag_primary,
+                                ),
+                                (
+                                    egui::PointerButton::Secondary,
+                                    secondary_bytes,
+                                    &mut self.edit_rect_drag_secondary,
+                                ),
+                            ] {
+                                let button_down =
+                                    response.ctx.input(|i| i.pointer.button_down(button));
+                                let paint =
+                                    response.drag_started_by(button) || response.clicked_by(button);
+                                if paint && let Some(start) = hover_block {
+                                    *rect_start = Some(start);
+                                    let wrote = Self::fill_block_rect(
+                                        &mut self.chunk_cache,
+                                        world_db,
+                                        start,
+                                        start,
+                                        bytes,
+                                        &mut self.edit_pending,
+                                    );
+                                    recorded |= wrote;
+                                    if !wrote {
+                                        self.notice = Some((
+                                            "This chunk isn't loaded yet. Load the chunk before editing it."
+                                                .to_owned(),
+                                            response.ctx.input(|i| i.time),
+                                        ));
+                                    }
+                                }
+                                match (*rect_start, hover_block) {
+                                    (Some(start), Some(end)) if button_down => {
+                                        recorded |= Self::fill_block_rect(
+                                            &mut self.chunk_cache,
+                                            world_db,
+                                            start,
+                                            end,
+                                            bytes,
+                                            &mut self.edit_pending,
+                                        );
+                                    }
+                                    (Some(_), _) => *rect_start = None,
+                                    (None, _) => {}
                                 }
                             }
                         }
                     }
-                    if let Some(InteractionTarget::DynamicObject { chunk_coord, id }) =
-                        self.interaction_state.hover
-                        && let ObjectType::DynamicObject(dyn_obj_ty) = id.obj_type
-                    {
-                        if response.clicked_by(egui::PointerButton::Middle)
-                            && let Some(chunk_dyn_objs) = dw.chunk_at(chunk_coord)
-                            && let Some(any_dyn_obj_ref) = chunk_dyn_objs.get(dyn_obj_ty, id.index)
-                        {
-                            self.pen_mode_settings.dyn_obj = any_dyn_obj_ref.to_owned();
+                    if recorded {
+                        self.edit_pending_last_change = response.ctx.input(|i| i.time);
+                    }
+                }
+                EditDrawTarget::DwObj => {
+                    let dw = &mut world_db.dw;
+                    let action = self.edit_mode_settings.action;
+                    for (button, do_draw) in [
+                        (egui::PointerButton::Primary, action == EditAction::Draw),
+                        (egui::PointerButton::Secondary, action == EditAction::Erase),
+                    ] {
+                        if !response.clicked_by(button) {
+                            continue;
                         }
-                        if response.clicked_by(egui::PointerButton::Secondary)
-                            && let Some(chunk_dyn_objs) = dw.chunk_at_mut(chunk_coord)
+                        if do_draw {
+                            match self.interaction_state.hover {
+                                Some(InteractionTarget::DynamicObject { .. }) => {
+                                    self.interaction_state.copy_hover_to_select();
+                                }
+                                Some(InteractionTarget::Block(_)) | None => {
+                                    if let Some(pos) = response.hover_pos()
+                                        && let [x, y] = self
+                                            .camera
+                                            .mouse_at(
+                                                (pos - self.world_viewport_rect.min).into(),
+                                                self.world_viewport_rect.size().into(),
+                                            )
+                                            .to_array()
+                                        && let Ok(block_coord) =
+                                            BlockCoord::new(x.floor() as u32, y.floor() as u16)
+                                    {
+                                        let entry = dw.entry(block_coord);
+                                        let chunk_dyn_objs =
+                                            entry.or_insert_with(ChunkDynamicObjects::default);
+                                        let mut dyn_obj = self.edit_mode_settings.dyn_obj.clone();
+                                        match self.edit_mode_settings.dyn_obj_snap {
+                                            true => {
+                                                dyn_obj.set_pos((block_coord.x(), block_coord.y()));
+                                            }
+                                            false => dyn_obj.set_float_pos([x, y]),
+                                        }
+                                        dyn_obj.set_unique_id(
+                                            world_db.main.dynamic_world_v2.new_unique_id(),
+                                        );
+                                        // TODO: it's not clear if we should reuse AnyDynamicObject for both item and edit mode
+                                        // e.g. no item can ever hold "gatherBlock" object
+                                        // potentially need a dedicated type, for now we stick to AnyDynamicObject
+                                        let index =
+                                            chunk_dyn_objs.insert_at(usize::MAX, dyn_obj.clone());
+                                        let op_chunk: ChunkCoord = block_coord.into();
+                                        self.edit_pending.record_dw_op(DwOp::Insert {
+                                            chunk: op_chunk,
+                                            index,
+                                            obj: dyn_obj,
+                                        });
+                                        self.edit_pending_last_change =
+                                            response.ctx.input(|i| i.time);
+                                        self.chunk_cache.mark_mesh_outdated(block_coord);
+                                    }
+                                }
+                            }
+                        } else if let Some(InteractionTarget::DynamicObject { chunk_coord, id }) =
+                            self.interaction_state.hover
+                            && let ObjectType::DynamicObject(dyn_obj_ty) = id.obj_type
                         {
-                            chunk_dyn_objs.remove(dyn_obj_ty, id.index);
+                            let removed_obj = dw
+                                .chunk_at(chunk_coord)
+                                .and_then(|c| c.get(dyn_obj_ty, id.index))
+                                .map(|r| r.to_owned());
+                            if let Some(chunk_dyn_objs) = dw.chunk_at_mut(chunk_coord) {
+                                chunk_dyn_objs.remove(dyn_obj_ty, id.index);
+                            }
+                            if let Some(obj) = removed_obj {
+                                self.edit_pending.record_dw_op(DwOp::Remove {
+                                    chunk: chunk_coord,
+                                    index: id.index,
+                                    obj,
+                                });
+                                self.edit_pending_last_change = response.ctx.input(|i| i.time);
+                            }
                             self.chunk_cache.mark_mesh_outdated(chunk_coord);
                             self.interaction_state.clear_hover();
 
@@ -1088,8 +1248,76 @@ impl EditorApp {
                             }
                         }
                     }
+
+                    if let Some(InteractionTarget::DynamicObject { chunk_coord, id }) =
+                        self.interaction_state.hover
+                        && let ObjectType::DynamicObject(dyn_obj_ty) = id.obj_type
+                        && response.clicked_by(egui::PointerButton::Middle)
+                        && let Some(chunk_dyn_objs) = dw.chunk_at(chunk_coord)
+                        && let Some(any_dyn_obj_ref) = chunk_dyn_objs.get(dyn_obj_ty, id.index)
+                    {
+                        self.edit_mode_settings.dyn_obj = any_dyn_obj_ref.to_owned();
+                    }
                 }
             }
+
+            // A stroke (mouse button down -> up) is finished once no edit button
+            // is held anymore; push it onto the undo stack as a single diff.
+            let primary_down = response
+                .ctx
+                .input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+            let secondary_down = response
+                .ctx
+                .input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+            if !primary_down && !secondary_down {
+                self.flush_edit_pending();
+            }
+        }
+    }
+
+    fn flush_edit_pending(&mut self) {
+        if self.edit_pending.is_empty() {
+            return;
+        }
+        if self.world_db.is_some() {
+            let pending = std::mem::take(&mut self.edit_pending);
+            self.edit_diff_stack.push(pending);
+        } else {
+            self.edit_pending = EditDiff::default();
+        }
+    }
+
+    fn undo_edit(&mut self) {
+        self.flush_edit_pending();
+        if let Some(world_db) = self.world_db.as_mut() {
+            let mut state = BlockEditState {
+                chunk_cache: &mut self.chunk_cache,
+                world_db,
+            };
+            self.edit_diff_stack.undo(&mut state);
+            self.blockheads_gpu_dirty = true;
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        self.flush_edit_pending();
+        if let Some(world_db) = self.world_db.as_mut() {
+            let mut state = BlockEditState {
+                chunk_cache: &mut self.chunk_cache,
+                world_db,
+            };
+            self.edit_diff_stack.redo(&mut state);
+            self.blockheads_gpu_dirty = true;
+        }
+    }
+
+    fn handle_edit_shortcuts(&mut self, ctx: &egui::Context) {
+        let undo = ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.command);
+        let redo = ctx.input(|i| i.key_pressed(egui::Key::Y) && i.modifiers.command);
+        if undo {
+            self.undo_edit();
+        } else if redo {
+            self.redo_edit();
         }
     }
 
@@ -1120,6 +1348,13 @@ impl EditorApp {
                 self.chunk_cache
                     .update_meshes(&state.device, &mut world_db.dw, &mut self.dw_buf);
             }
+            if self.blockheads_gpu_dirty
+                && let Some(world_db) = self.world_db.as_ref()
+            {
+                self.dw_buf
+                    .set_blockheads(&state.device, &world_db.main.blockheads);
+                self.blockheads_gpu_dirty = false;
+            }
         }
     }
 
@@ -1134,7 +1369,7 @@ impl EditorApp {
         self.update_mouse_pos(&response);
         self.update_interaction_state(&response);
         self.update_camera_pos(ui, &response);
-        self.handle_pen_mode_input(&response);
+        self.handle_edit_mode_input(&response);
 
         self.update_outdated_voxel_mesh(frame);
 
@@ -1316,14 +1551,32 @@ impl EditorApp {
                 .open(&mut open)
                 .show(egui_ctx, |ui| {
                     let mut chunk_view_mut = selected_chunk.view_mut();
-                    let block_view_mut = chunk_view_mut.block_at_mut(selected_block_coord);
+                    let prev_bytes = {
+                        let block_view = chunk_view_mut.block_at_mut(selected_block_coord);
+                        *block_view.as_bytes()
+                    };
                     ui.separator();
                     ui.heading(format!(
                         "Block {}, {}",
                         selected_block_coord.x(),
                         selected_block_coord.y(),
                     ));
-                    update_voxel = Self::render_block_info(ui, block_view_mut);
+                    update_voxel = Self::render_block_info(
+                        ui,
+                        chunk_view_mut.block_at_mut(selected_block_coord),
+                    );
+                    let next_bytes = {
+                        let block_view = chunk_view_mut.block_at_mut(selected_block_coord);
+                        *block_view.as_bytes()
+                    };
+                    if next_bytes != prev_bytes {
+                        self.edit_pending.record_block(
+                            selected_block_coord,
+                            BlockBytes::new(prev_bytes),
+                            next_bytes,
+                        );
+                        self.edit_pending_last_change = egui_ctx.input(|i| i.time);
+                    }
                 });
             if update_voxel {
                 self.chunk_cache.mark_voxel_outdated(chunk_coord);
@@ -1343,6 +1596,18 @@ impl EditorApp {
             self.interaction_state.select
             && let Some(world_db) = self.world_db.as_mut()
         {
+            let before_dyn_obj = match id.obj_type {
+                ObjectType::DynamicObject(dyn_obj_ty) => world_db
+                    .dw
+                    .chunk_at(chunk_coord)
+                    .and_then(|c| c.get(dyn_obj_ty, id.index))
+                    .map(|r| r.to_owned()),
+                ObjectType::Blockhead => None,
+            };
+            let before_blockhead = match id.obj_type {
+                ObjectType::Blockhead => world_db.main.blockheads.get(id.index).cloned(),
+                ObjectType::DynamicObject(_) => None,
+            };
             let dw = &mut world_db.dw;
 
             fn draw_window<T: InfoUi>(
@@ -1517,84 +1782,137 @@ impl EditorApp {
 
                 world_db.main.dynamic_world_v2.dynamic_object_id_count = dw_ctx.num_dw_objs;
             }
+
+            // Record value edits made through the info window so they can be
+            // undone/redone. `before_*` were captured before the window drew.
+            match id.obj_type {
+                ObjectType::DynamicObject(dyn_obj_ty) => {
+                    if let Some(before) = before_dyn_obj {
+                        let after = match self.interaction_state.select {
+                            Some(InteractionTarget::DynamicObject {
+                                chunk_coord: new_chunk,
+                                id: new_id,
+                            }) if new_id.obj_type == ObjectType::DynamicObject(dyn_obj_ty) => {
+                                world_db
+                                    .dw
+                                    .chunk_at(new_chunk)
+                                    .and_then(|c| c.get(dyn_obj_ty, new_id.index))
+                                    .map(|r| (new_chunk, new_id.index, r.to_owned()))
+                            }
+                            _ => world_db
+                                .dw
+                                .chunk_at(chunk_coord)
+                                .and_then(|c| c.get(dyn_obj_ty, id.index))
+                                .map(|r| (chunk_coord, id.index, r.to_owned())),
+                        };
+                        if let Some((new_chunk, new_index, after_obj)) = after {
+                            if (new_chunk, new_index) != (chunk_coord, id.index) {
+                                self.edit_pending.record_dw_op(DwOp::Remove {
+                                    chunk: chunk_coord,
+                                    index: id.index,
+                                    obj: before,
+                                });
+                                self.edit_pending.record_dw_op(DwOp::Insert {
+                                    chunk: new_chunk,
+                                    index: new_index,
+                                    obj: after_obj,
+                                });
+                                self.edit_pending_last_change = egui_ctx.input(|i| i.time);
+                            } else if after_obj != before {
+                                self.edit_pending.record_dw_set(
+                                    chunk_coord,
+                                    id.index,
+                                    before,
+                                    after_obj,
+                                );
+                                self.edit_pending_last_change = egui_ctx.input(|i| i.time);
+                            }
+                        }
+                    }
+                }
+                ObjectType::Blockhead => {
+                    if let Some(before) = before_blockhead
+                        && let Some(after) = world_db.main.blockheads.get(id.index).cloned()
+                        && after != before
+                    {
+                        self.edit_pending.record_blockhead(id.index, before, after);
+                        self.edit_pending_last_change = egui_ctx.input(|i| i.time);
+                        self.blockheads_gpu_dirty = true;
+                    }
+                }
+            }
         }
     }
 
-    // helper function for the pen mode
-    fn render_block_slot(
-        ui: &mut egui::Ui,
-        title: &str,
-        id: &str,
-        primary_block: &mut PrimaryTarget,
-        target: PrimaryTarget,
-        block_view_mut: BlockViewMut,
-    ) {
+    // helper function for the edit mode
+    fn render_block_slot(ui: &mut egui::Ui, title: &str, id: &str, block: &mut BlockData) {
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.heading(title);
-                ui.selectable_value(
-                    primary_block,
-                    target,
-                    if *primary_block == target {
-                        "Primary"
-                    } else {
-                        "Secondary"
-                    },
-                );
-            });
+            ui.heading(title);
             ui.push_id(id, |ui| {
-                Self::render_block_info(ui, block_view_mut);
+                Self::render_block_info(ui, block.view_mut());
             });
         });
     }
 
-    fn render_pen_mode_window(&mut self, ctx: &egui::Context) {
-        egui::Window::new("Pen Mode Settings")
-            .id("pen_mode_settings_window".into())
+    fn render_edit_mode_window(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Edit Mode Settings")
+            .id("edit_mode_settings_window".into())
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::Vec2::splat(-10.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(
-                        &mut self.pen_mode_settings.target,
-                        PenDrawTarget::Block,
+                        &mut self.edit_mode_settings.target,
+                        EditDrawTarget::Block,
                         "Block",
                     );
                     ui.selectable_value(
-                        &mut self.pen_mode_settings.target,
-                        PenDrawTarget::DwObj,
+                        &mut self.edit_mode_settings.target,
+                        EditDrawTarget::DwObj,
                         "Dynamic Object",
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut self.edit_mode_settings.action,
+                        EditAction::Draw,
+                        "Draw",
+                    );
+                    ui.selectable_value(
+                        &mut self.edit_mode_settings.action,
+                        EditAction::Erase,
+                        "Erase",
                     );
                 });
 
                 ui.separator();
 
-                let primary_block = &mut self.pen_mode_settings.primary_block;
-                match self.pen_mode_settings.target {
-                    PenDrawTarget::Block => {
+                match self.edit_mode_settings.target {
+                    EditDrawTarget::Block => {
                         ui.horizontal(|ui| {
-                            Self::render_block_slot(
-                                ui,
-                                "Block A",
-                                "block_a",
-                                primary_block,
-                                PrimaryTarget::A,
-                                self.pen_mode_settings.block_a.view_mut(),
+                            ui.selectable_value(
+                                &mut self.edit_mode_settings.shape,
+                                EditDrawShape::Pen,
+                                "Pen",
                             );
-                            ui.separator();
-                            Self::render_block_slot(
-                                ui,
-                                "Block B",
-                                "block_b",
-                                primary_block,
-                                PrimaryTarget::B,
-                                self.pen_mode_settings.block_b.view_mut(),
+                            ui.selectable_value(
+                                &mut self.edit_mode_settings.shape,
+                                EditDrawShape::Rect,
+                                "Rect",
                             );
                         });
+                        ui.separator();
+                        Self::render_block_slot(
+                            ui,
+                            "Block",
+                            "block",
+                            &mut self.edit_mode_settings.block,
+                        );
                     }
-                    PenDrawTarget::DwObj => {
-                        ui.checkbox(&mut self.pen_mode_settings.dyn_obj_snap, "Snap to Blocks");
+                    EditDrawTarget::DwObj => {
+                        ui.checkbox(&mut self.edit_mode_settings.dyn_obj_snap, "Snap to Blocks");
 
-                        self.pen_mode_settings
+                        self.edit_mode_settings
                             .dyn_obj
                             .info(ui, &mut DwUiContext::default());
                     }
@@ -1622,6 +1940,8 @@ impl EditorApp {
 
     fn render_world_info_window(&mut self, ctx: &egui::Context) {
         if let Some(world_db) = self.world_db.as_mut() {
+            let prev_world_v2 = world_db.main.world_v2.clone();
+            let prev_dynamic_world_v2 = world_db.main.dynamic_world_v2.clone();
             let mut context = DwUiContext::default();
             egui::Window::new("World Info")
                 .id("world_info_window".into())
@@ -1633,6 +1953,18 @@ impl EditorApp {
                         world_db.main.dynamic_world_v2.info(ui, &mut context);
                     });
                 });
+            if world_db.main.world_v2 != prev_world_v2 {
+                self.edit_pending
+                    .record_world_v2(prev_world_v2, world_db.main.world_v2.clone());
+                self.edit_pending_last_change = ctx.input(|i| i.time);
+            }
+            if world_db.main.dynamic_world_v2 != prev_dynamic_world_v2 {
+                self.edit_pending.record_dynamic_world_v2(
+                    prev_dynamic_world_v2,
+                    world_db.main.dynamic_world_v2.clone(),
+                );
+                self.edit_pending_last_change = ctx.input(|i| i.time);
+            }
         }
     }
 }
@@ -1641,6 +1973,7 @@ impl eframe::App for EditorApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.try_read_id(frame);
         self.fps_counter.update(ctx.input(|i| i.time));
+        self.handle_edit_shortcuts(ctx);
 
         egui::TopBottomPanel::new(egui::panel::TopBottomSide::Top, "menu").show(ctx, |ui| {
             self.render_menu_bar(ui, frame);
@@ -1652,8 +1985,8 @@ impl eframe::App for EditorApp {
         self.render_notice_window(ctx);
         self.render_selected_block_info_window(ctx);
         self.render_selected_dyn_obj_info_window(ctx, frame);
-        if self.mode == Mode::Pen {
-            self.render_pen_mode_window(ctx);
+        if self.mode == Mode::Edit {
+            self.render_edit_mode_window(ctx);
         }
 
         egui::CentralPanel::default()
@@ -1661,5 +1994,16 @@ impl eframe::App for EditorApp {
             .show(ctx, |ui| {
                 self.render_3d_viewport(ui, frame);
             });
+
+        // Commit trickling info-window edits once the user pauses; edit-mode
+        // strokes are flushed by `handle_edit_mode_input` on button release.
+        let now = ctx.input(|i| i.time);
+        let buttons_down = ctx.input(|i| {
+            i.pointer.button_down(egui::PointerButton::Primary)
+                || i.pointer.button_down(egui::PointerButton::Secondary)
+        });
+        if !buttons_down && now - self.edit_pending_last_change > 0.5 {
+            self.flush_edit_pending();
+        }
     }
 }

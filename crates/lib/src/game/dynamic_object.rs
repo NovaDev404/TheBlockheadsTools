@@ -602,6 +602,40 @@ impl AnyDynamicObject {
         }
     }
 
+    pub fn obj_type(&self) -> DynamicObjectType {
+        match self {
+            AnyDynamicObject::Dodo(_) => DynamicObjectType::Dodo,
+            AnyDynamicObject::Torch(_) => DynamicObjectType::Torch,
+            AnyDynamicObject::Ladder(_) => DynamicObjectType::Ladder,
+            AnyDynamicObject::Door(_) => DynamicObjectType::Door,
+            AnyDynamicObject::Bed(_) => DynamicObjectType::Bed,
+            AnyDynamicObject::DropBear(_) => DynamicObjectType::DropBear,
+            AnyDynamicObject::Donkey(_) => DynamicObjectType::Donkey,
+            AnyDynamicObject::Egg(_) => DynamicObjectType::Egg,
+            AnyDynamicObject::ClownFish(_) => DynamicObjectType::ClownFish,
+            AnyDynamicObject::Shark(_) => DynamicObjectType::Shark,
+            AnyDynamicObject::HandCar(_) => DynamicObjectType::HandCar,
+            AnyDynamicObject::SteamLocomotive(_) => DynamicObjectType::SteamLocomotive,
+            AnyDynamicObject::FreightCar(_) => DynamicObjectType::FreightCar,
+            AnyDynamicObject::PassengerCar(_) => DynamicObjectType::PassengerCar,
+            AnyDynamicObject::Workbench(_) => DynamicObjectType::Workbench,
+            AnyDynamicObject::Chest(_) => DynamicObjectType::Chest,
+            AnyDynamicObject::Sign(_) => DynamicObjectType::Sign,
+            AnyDynamicObject::TradingPost(_) => DynamicObjectType::TradingPost,
+            AnyDynamicObject::TrainStation(_) => DynamicObjectType::TrainStation,
+            AnyDynamicObject::TradePortal(_) => DynamicObjectType::TradePortal,
+            AnyDynamicObject::Scorpion(_) => DynamicObjectType::Scorpion,
+            AnyDynamicObject::Painting(_) => DynamicObjectType::Painting,
+            AnyDynamicObject::Column(_) => DynamicObjectType::Column,
+            AnyDynamicObject::Stairs(_) => DynamicObjectType::Stairs,
+            AnyDynamicObject::ElevatorMotor(_) => DynamicObjectType::ElevatorMotor,
+            AnyDynamicObject::ElevatorShaft(_) => DynamicObjectType::ElevatorShaft,
+            AnyDynamicObject::OwnershipSign(_) => DynamicObjectType::OwnershipSign,
+            AnyDynamicObject::Yak(_) => DynamicObjectType::Yak,
+            AnyDynamicObject::Mirror(_) => DynamicObjectType::Mirror,
+        }
+    }
+
     pub fn try_from_save_dict(item_type: ItemType, value: plist::Value) -> Result<Self> {
         match item_type {
             ItemType::CagedDodo => {

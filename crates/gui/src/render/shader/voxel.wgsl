@@ -30,6 +30,9 @@ const TILES_PER_ROW: u32 = 32u;          // Number of tiles per row (512 / 16 = 
 const TILE_SIZE_UV: f32 = TILE_DIM_PX / TEXTURE_ATLAS_DIM_PX; // Normalized UV size of one tile (16/512 = 0.03125)
 
 const AIR_TYPE: u32 = 2u;
+const SKY_TYPE: u32 = 138u;
+// Linear-space sky blue (gamma-corrected to ~sRGB 0.58/0.79/0.93 in composite)
+const SKY_COLOR: vec3<f32> = vec3<f32>(0.30, 0.60, 0.85);
 
 struct Ray {
     origin: vec3<f32>,
@@ -290,6 +293,18 @@ fn render_and_blend(
     first_translucent_t: ptr<function, f32>,
 ) {
     if (voxel_type == AIR_TYPE) {
+        return;
+    }
+
+    // Sky backdrop: written through the translucency target at full alpha so it
+    // composites as an opaque blue background behind any translucent geometry,
+    // and solid_color is marked done so the ray stops here.
+    if (voxel_type == SKY_TYPE) {
+        if (*first_translucent_t == 1e9) {
+            *first_translucent_t = t_hit;
+        }
+        *translucency_color = blend_colors(*translucency_color, vec4<f32>(SKY_COLOR, 1.0));
+        (*solid_color).a = 1.0;
         return;
     }
 

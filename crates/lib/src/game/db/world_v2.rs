@@ -1,7 +1,7 @@
 use crate::util::serde::{deserialize_some, serialize_some};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorldV2 {
     #[serde(rename = "blockheadDatasv2")]

@@ -237,6 +237,12 @@ pub struct BlockBytes {
     bytes: [u8; NUM_BYTES_PER_BLOCK],
 }
 
+impl BlockBytes {
+    pub fn new(bytes: [u8; NUM_BYTES_PER_BLOCK]) -> Self {
+        Self { bytes }
+    }
+}
+
 pub trait Block {
     // required
     fn as_bytes(&self) -> &[u8; NUM_BYTES_PER_BLOCK];

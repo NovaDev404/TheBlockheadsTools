@@ -1,8 +1,9 @@
 use super::gpu::{
-    CameraUniform, GpuCoordUniform, RenderSettings, Texture, VoxelType, voxel_util,
+    CameraUniform, GpuCoordUniform, RenderSettings, Texture, VoxelType,
     dw::{
         DwChunkBuf, DwChunkObjId, DwChunkObjIdUniform, DwIconVertex, DwItemInstanceRaw, DwVertex,
     },
+    voxel_util,
 };
 use eframe::{egui, egui_wgpu, wgpu};
 use std::sync::{

@@ -1,7 +1,7 @@
 use super::super::dynamic_object::UniqueID;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicWorldV2 {
     pub active_blockhead_index: u64,

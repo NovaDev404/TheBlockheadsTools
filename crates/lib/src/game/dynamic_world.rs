@@ -385,6 +385,462 @@ impl ChunkDynamicObjects {
         }
     }
 
+    // Inserts `any_dyn_obj` at `index` (clamped to the list length, so
+    // `usize::MAX` appends) and returns the index it was actually inserted at.
+    pub fn insert_at(&mut self, index: usize, any_dyn_obj: AnyDynamicObject) -> usize {
+        match any_dyn_obj {
+            AnyDynamicObject::Dodo(v) => {
+                let i = index.min(self.dodo.len());
+                self.dodo.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Torch(v) => {
+                let i = index.min(self.torch.len());
+                self.torch.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Ladder(v) => {
+                let i = index.min(self.ladder.len());
+                self.ladder.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Door(v) => {
+                let i = index.min(self.door.len());
+                self.door.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Bed(v) => {
+                let i = index.min(self.bed.len());
+                self.bed.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::DropBear(v) => {
+                let i = index.min(self.dropbear.len());
+                self.dropbear.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Donkey(v) => {
+                let i = index.min(self.donkey.len());
+                self.donkey.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Egg(v) => {
+                let i = index.min(self.egg.len());
+                self.egg.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::ClownFish(v) => {
+                let i = index.min(self.clown_fish.len());
+                self.clown_fish.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Shark(v) => {
+                let i = index.min(self.shark.len());
+                self.shark.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::HandCar(v) => {
+                let i = index.min(self.hand_car.len());
+                self.hand_car.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::SteamLocomotive(v) => {
+                let i = index.min(self.steam_locomotive.len());
+                self.steam_locomotive.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::FreightCar(v) => {
+                let i = index.min(self.freight_car.len());
+                self.freight_car.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::PassengerCar(v) => {
+                let i = index.min(self.passenger_car.len());
+                self.passenger_car.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Workbench(v) => {
+                let i = index.min(self.workbench.len());
+                self.workbench.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Chest(v) => {
+                let i = index.min(self.chest.len());
+                self.chest.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Sign(v) => {
+                let i = index.min(self.sign.len());
+                self.sign.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::TradingPost(v) => {
+                let i = index.min(self.trading_post.len());
+                self.trading_post.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::TrainStation(v) => {
+                let i = index.min(self.train_station.len());
+                self.train_station.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::TradePortal(v) => {
+                let i = index.min(self.trade_portal.len());
+                self.trade_portal.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Scorpion(v) => {
+                let i = index.min(self.scorpion.len());
+                self.scorpion.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Painting(v) => {
+                let i = index.min(self.painting.len());
+                self.painting.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Column(v) => {
+                let i = index.min(self.column.len());
+                self.column.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Stairs(v) => {
+                let i = index.min(self.stairs.len());
+                self.stairs.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::ElevatorMotor(v) => {
+                let i = index.min(self.elevator_motor.len());
+                self.elevator_motor.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::ElevatorShaft(v) => {
+                let i = index.min(self.elevator_shaft.len());
+                self.elevator_shaft.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::OwnershipSign(v) => {
+                let i = index.min(self.ownership_sign.len());
+                self.ownership_sign.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Yak(v) => {
+                let i = index.min(self.yak.len());
+                self.yak.insert(i, *v);
+                i
+            }
+            AnyDynamicObject::Mirror(v) => {
+                let i = index.min(self.mirror.len());
+                self.mirror.insert(i, *v);
+                i
+            }
+        }
+    }
+
+    // Removes the object at `index` in the list matching `any_dyn_obj`'s variant.
+    // Unlike `remove`, this covers every `AnyDynamicObject` variant.
+    pub fn remove_obj(&mut self, any_dyn_obj: &AnyDynamicObject, index: usize) {
+        match any_dyn_obj {
+            AnyDynamicObject::Dodo(_) => {
+                if index < self.dodo.len() {
+                    self.dodo.remove(index);
+                }
+            }
+            AnyDynamicObject::Torch(_) => {
+                if index < self.torch.len() {
+                    self.torch.remove(index);
+                }
+            }
+            AnyDynamicObject::Ladder(_) => {
+                if index < self.ladder.len() {
+                    self.ladder.remove(index);
+                }
+            }
+            AnyDynamicObject::Door(_) => {
+                if index < self.door.len() {
+                    self.door.remove(index);
+                }
+            }
+            AnyDynamicObject::Bed(_) => {
+                if index < self.bed.len() {
+                    self.bed.remove(index);
+                }
+            }
+            AnyDynamicObject::DropBear(_) => {
+                if index < self.dropbear.len() {
+                    self.dropbear.remove(index);
+                }
+            }
+            AnyDynamicObject::Donkey(_) => {
+                if index < self.donkey.len() {
+                    self.donkey.remove(index);
+                }
+            }
+            AnyDynamicObject::Egg(_) => {
+                if index < self.egg.len() {
+                    self.egg.remove(index);
+                }
+            }
+            AnyDynamicObject::ClownFish(_) => {
+                if index < self.clown_fish.len() {
+                    self.clown_fish.remove(index);
+                }
+            }
+            AnyDynamicObject::Shark(_) => {
+                if index < self.shark.len() {
+                    self.shark.remove(index);
+                }
+            }
+            AnyDynamicObject::HandCar(_) => {
+                if index < self.hand_car.len() {
+                    self.hand_car.remove(index);
+                }
+            }
+            AnyDynamicObject::SteamLocomotive(_) => {
+                if index < self.steam_locomotive.len() {
+                    self.steam_locomotive.remove(index);
+                }
+            }
+            AnyDynamicObject::FreightCar(_) => {
+                if index < self.freight_car.len() {
+                    self.freight_car.remove(index);
+                }
+            }
+            AnyDynamicObject::PassengerCar(_) => {
+                if index < self.passenger_car.len() {
+                    self.passenger_car.remove(index);
+                }
+            }
+            AnyDynamicObject::Workbench(_) => {
+                if index < self.workbench.len() {
+                    self.workbench.remove(index);
+                }
+            }
+            AnyDynamicObject::Chest(_) => {
+                if index < self.chest.len() {
+                    self.chest.remove(index);
+                }
+            }
+            AnyDynamicObject::Sign(_) => {
+                if index < self.sign.len() {
+                    self.sign.remove(index);
+                }
+            }
+            AnyDynamicObject::TradingPost(_) => {
+                if index < self.trading_post.len() {
+                    self.trading_post.remove(index);
+                }
+            }
+            AnyDynamicObject::TrainStation(_) => {
+                if index < self.train_station.len() {
+                    self.train_station.remove(index);
+                }
+            }
+            AnyDynamicObject::TradePortal(_) => {
+                if index < self.trade_portal.len() {
+                    self.trade_portal.remove(index);
+                }
+            }
+            AnyDynamicObject::Scorpion(_) => {
+                if index < self.scorpion.len() {
+                    self.scorpion.remove(index);
+                }
+            }
+            AnyDynamicObject::Painting(_) => {
+                if index < self.painting.len() {
+                    self.painting.remove(index);
+                }
+            }
+            AnyDynamicObject::Column(_) => {
+                if index < self.column.len() {
+                    self.column.remove(index);
+                }
+            }
+            AnyDynamicObject::Stairs(_) => {
+                if index < self.stairs.len() {
+                    self.stairs.remove(index);
+                }
+            }
+            AnyDynamicObject::ElevatorMotor(_) => {
+                if index < self.elevator_motor.len() {
+                    self.elevator_motor.remove(index);
+                }
+            }
+            AnyDynamicObject::ElevatorShaft(_) => {
+                if index < self.elevator_shaft.len() {
+                    self.elevator_shaft.remove(index);
+                }
+            }
+            AnyDynamicObject::OwnershipSign(_) => {
+                if index < self.ownership_sign.len() {
+                    self.ownership_sign.remove(index);
+                }
+            }
+            AnyDynamicObject::Yak(_) => {
+                if index < self.yak.len() {
+                    self.yak.remove(index);
+                }
+            }
+            AnyDynamicObject::Mirror(_) => {
+                if index < self.mirror.len() {
+                    self.mirror.remove(index);
+                }
+            }
+        }
+    }
+
+    // Replaces the object at `index` in the list matching `any_dyn_obj`'s
+    // variant. Does nothing if `index` is out of bounds.
+    pub fn set_obj(&mut self, index: usize, any_dyn_obj: AnyDynamicObject) {
+        match any_dyn_obj {
+            AnyDynamicObject::Dodo(v) => {
+                if let Some(slot) = self.dodo.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Torch(v) => {
+                if let Some(slot) = self.torch.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Ladder(v) => {
+                if let Some(slot) = self.ladder.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Door(v) => {
+                if let Some(slot) = self.door.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Bed(v) => {
+                if let Some(slot) = self.bed.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::DropBear(v) => {
+                if let Some(slot) = self.dropbear.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Donkey(v) => {
+                if let Some(slot) = self.donkey.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Egg(v) => {
+                if let Some(slot) = self.egg.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::ClownFish(v) => {
+                if let Some(slot) = self.clown_fish.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Shark(v) => {
+                if let Some(slot) = self.shark.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::HandCar(v) => {
+                if let Some(slot) = self.hand_car.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::SteamLocomotive(v) => {
+                if let Some(slot) = self.steam_locomotive.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::FreightCar(v) => {
+                if let Some(slot) = self.freight_car.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::PassengerCar(v) => {
+                if let Some(slot) = self.passenger_car.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Workbench(v) => {
+                if let Some(slot) = self.workbench.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Chest(v) => {
+                if let Some(slot) = self.chest.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Sign(v) => {
+                if let Some(slot) = self.sign.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::TradingPost(v) => {
+                if let Some(slot) = self.trading_post.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::TrainStation(v) => {
+                if let Some(slot) = self.train_station.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::TradePortal(v) => {
+                if let Some(slot) = self.trade_portal.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Scorpion(v) => {
+                if let Some(slot) = self.scorpion.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Painting(v) => {
+                if let Some(slot) = self.painting.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Column(v) => {
+                if let Some(slot) = self.column.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Stairs(v) => {
+                if let Some(slot) = self.stairs.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::ElevatorMotor(v) => {
+                if let Some(slot) = self.elevator_motor.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::ElevatorShaft(v) => {
+                if let Some(slot) = self.elevator_shaft.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::OwnershipSign(v) => {
+                if let Some(slot) = self.ownership_sign.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Yak(v) => {
+                if let Some(slot) = self.yak.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+            AnyDynamicObject::Mirror(v) => {
+                if let Some(slot) = self.mirror.get_mut(index) {
+                    *slot = *v;
+                }
+            }
+        }
+    }
+
     pub fn get(
         &self,
         dyn_obj_ty: DynamicObjectType,
