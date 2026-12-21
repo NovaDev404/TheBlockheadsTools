@@ -539,22 +539,28 @@ impl EditorApp {
 
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.is_mobile {
-            ui.horizontal(|ui| {
-                self.render_save_button(ui);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    self.render_save_button(ui);
+                    self.render_undo_redo_buttons(ui);
+                    ui.separator();
+                    self.render_mode_toggle(ui);
+                    ui.separator();
+                    ui.menu_button("More", |ui| {
+                        self.render_grid_toggle(ui);
+                        self.render_settings_toggle(ui);
+                        self.render_world_info_toggle(ui);
+                        ui.separator();
+                        self.render_reset_camera_button(ui);
+                        ui.separator();
+                        self.render_camera_drag_values(ui);
+                    });
+                });
+                // Status text is too long for the button row on mobile;
+                // give it its own wrapping row underneath.
                 #[cfg(target_arch = "wasm32")]
-                self.render_save_status(ui);
-                self.render_undo_redo_buttons(ui);
-                ui.separator();
-                self.render_mode_toggle(ui);
-                ui.separator();
-                ui.menu_button("More", |ui| {
-                    self.render_grid_toggle(ui);
-                    self.render_settings_toggle(ui);
-                    self.render_world_info_toggle(ui);
-                    ui.separator();
-                    self.render_reset_camera_button(ui);
-                    ui.separator();
-                    self.render_camera_drag_values(ui);
+                ui.horizontal_wrapped(|ui| {
+                    self.render_save_status(ui);
                 });
             });
         } else {

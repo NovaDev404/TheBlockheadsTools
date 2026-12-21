@@ -184,18 +184,8 @@ impl CompositeRenderer {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
-                    // voxel_flags
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 18,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Uint,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    // mesh_depth (float view of the depth texture; see shader comment)
+                    // per-pixel flags are read from voxel_normal.w in the shader
+                    // mesh_depth_color (R32Float color target; see shader comment)
                     wgpu::BindGroupLayoutEntry {
                         binding: 19,
                         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -206,7 +196,7 @@ impl CompositeRenderer {
                         },
                         count: None,
                     },
-                    // voxel_depth (float view of the depth texture; see shader comment)
+                    // voxel_depth (.g of voxel_translucent_depth; see shader comment)
                     wgpu::BindGroupLayoutEntry {
                         binding: 20,
                         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -469,16 +459,15 @@ impl CompositeRenderer {
                     resource: wgpu::BindingResource::Sampler(&g_buffer.overlay.sampler),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 18,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.flags.view),
-                },
-                wgpu::BindGroupEntry {
                     binding: 19,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_depth_float_view),
+                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_depth_color.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 20,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.voxel_depth_float_view),
+                    // .g channel holds the opaque voxel depth
+                    resource: wgpu::BindingResource::TextureView(
+                        &g_buffer.voxel_translucent_depth.view,
+                    ),
                 },
             ],
             label: Some("Composite Buffer Bind Group"),

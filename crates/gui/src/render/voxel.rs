@@ -304,7 +304,8 @@ impl VoxelRenderer {
                         binding: 1,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Uint,
+                            // mesh_normal: per-pixel mesh flags are packed into .w
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
                             view_dimension: wgpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
@@ -367,30 +368,28 @@ impl VoxelRenderer {
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
-                    // slot 1: normal
+                    // slot 1: normal (+ flags in .w). No blending: the shader
+                    // writes a constant alpha of 1.0 for hit pixels.
                     Some(wgpu::ColorTargetState {
                         format: wgpu::TextureFormat::Rgba16Float,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
-                    // slot 2: translucency - semi-transparent voxels (alpha < 1.0)
+                    // slot 2: translucency - semi-transparent voxels (alpha < 1.0).
+                    // The shader premultiplies rgb by alpha; blending is done
+                    // in-shader because WebGL cannot mix blend states.
                     Some(wgpu::ColorTargetState {
                         format: wgpu::TextureFormat::Bgra8Unorm,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    // slot 3: translucent depth
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::R16Float,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
-                    // slot 4: flags
+                    // slot 3: translucent depth (.r) + opaque voxel depth (.g)
                     Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::R8Uint,
+                        format: wgpu::TextureFormat::Rg16Float,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
+                    // flags are packed into voxel_normal.w by the shader
                 ],
                 compilation_options: Default::default(),
             }),
@@ -399,13 +398,7 @@ impl VoxelRenderer {
                 cull_mode: Some(wgpu::Face::Back),
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Always,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
+            depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
             cache: None,
@@ -436,7 +429,7 @@ impl VoxelRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_flags.view),
+                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_normal.view),
                 },
             ],
             label: Some("Voxel Buffer Bind Group"),
@@ -473,7 +466,7 @@ impl VoxelRenderer {
         queue.write_buffer(
             &self.world_dim_x_buf,
             0,
-            bytemuck::cast_slice(&[world_dim_x]),
+            bytemuck::cast_slice(&[world_dim_x, 0, 0, 0]),
         );
         self.voxel_bind_group =
             Self::create_voxel_bind_group(device, &self.voxel_bind_group_layout, voxel_tex);

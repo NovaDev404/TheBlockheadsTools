@@ -38,7 +38,7 @@ fn fs_ssao_blur(in: VertexOutput) -> @location(0) f32 {
     // Hardcoded simple cross bilateral box-blur
     let blur_radius = 1; // Fixed radius for SSAO noise
 
-    let center_depth = textureSampleLevel(depth_texture, depth_sampler, in.uv, 0.0).r;
+    let center_depth = textureSampleLevel(depth_texture, depth_sampler, in.uv, 0.0).g;
     if (center_depth >= 1.0) {
         return 1.0; // Fast exit void pixels without blur bleeding
     }
@@ -52,7 +52,7 @@ fn fs_ssao_blur(in: VertexOutput) -> @location(0) f32 {
             let offset = vec2<f32>(f32(x), f32(y)) * texel_size;
             let sample_uv = in.uv + offset;
 
-            let sample_depth = textureSampleLevel(depth_texture, depth_sampler, sample_uv, 0.0).r;
+            let sample_depth = textureSampleLevel(depth_texture, depth_sampler, sample_uv, 0.0).g;
             let sample_z = get_linear_z(sample_uv, sample_depth);
 
             // Edge preservation mapping

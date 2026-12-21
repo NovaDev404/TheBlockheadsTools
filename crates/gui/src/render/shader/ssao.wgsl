@@ -25,7 +25,7 @@ struct SsaoUniform {
 @group(0) @binding(13) var mesh_uv_sampler: sampler;
 @group(0) @binding(14) var voxel_uv_texture: texture_2d<f32>;
 @group(0) @binding(15) var voxel_uv_sampler: sampler;
-@group(0) @binding(16) var flags_texture: texture_2d<u32>;
+// Per-pixel flags are packed into the .w channel of voxel_normal (binding 1)
 
 //!include surface.wgsl
 

@@ -12,7 +12,7 @@
 
 //!include render_settings.wgsl
 @group(0) @binding(7) var<uniform> render_settings: RenderSettings;
-@group(0) @binding(8) var<uniform> world_dim_x: u32;
+@group(0) @binding(8) var<uniform> world_dim_x: vec4<u32>; // .x = world dim (padded to 16 bytes for WebGL)
 @group(0) @binding(9)  var tile_destruct:          texture_2d<f32>;
 @group(0) @binding(10) var tile_destruct_sampler:  sampler;
 @group(0) @binding(11) var tile_reflect:           texture_2d<f32>;
@@ -45,11 +45,6 @@ struct DynObjVSOutput {
     @location(6) @interpolate(flat) chunk: u32,
 };
 
-struct FragmentOutput {
-    @location(0) color: vec4<f32>,
-    @location(1) id: vec2<u32>,
-}
-
 @vertex
 fn vs_dynamic_object_item(model: DynObjVertexInput, instance: DynObjInstanceInput) -> DynObjVSOutput {
     var out: DynObjVSOutput;
@@ -58,7 +53,7 @@ fn vs_dynamic_object_item(model: DynObjVertexInput, instance: DynObjInstanceInpu
     var pos_in_view = world_pos - camera.world_offset.xyz;
 
     if (render_settings.enable_cyclic == 1u) {
-        let world_width = f32(world_dim_x);
+        let world_width = f32(world_dim_x.x);
         pos_in_view.x -= world_width * round(pos_in_view.x / world_width);
     }
 
@@ -79,7 +74,7 @@ fn vs_dynamic_object_item(model: DynObjVertexInput, instance: DynObjInstanceInpu
 }
 
 @fragment
-fn fs_dynamic_object_item(in: DynObjVSOutput) -> FragmentOutput {
+fn fs_dynamic_object_item(in: DynObjVSOutput) -> @location(0) vec4<f32> {
     var color = sample_item_texture(in.item_type, in.is_block, in.top, in.side, in.uv);
 
     // Add outline
@@ -113,8 +108,18 @@ fn fs_dynamic_object_item(in: DynObjVSOutput) -> FragmentOutput {
         final_color = mix(final_color, vec3<f32>(1.0, 1.0, 0.0), 0.25);
     }
 
-    var output: FragmentOutput;
-    output.color = vec4<f32>(final_color, color.a);
+    return vec4<f32>(final_color, color.a);
+}
+
+struct IdOutput {
+    @location(0) id: vec2<u32>,
+}
+
+// Single-target id pass. Split from fs_dynamic_object_item because WebGL
+// cannot mix blended and non-blended color targets in one pipeline.
+@fragment
+fn fs_dynamic_object_item_id(in: DynObjVSOutput) -> IdOutput {
+    var output: IdOutput;
     output.id = vec2<u32>(in.id, in.chunk);
     return output;
 }

@@ -3,6 +3,7 @@ use eframe::wgpu::{self, util::DeviceExt};
 
 pub struct DwItemRenderer {
     pipeline: wgpu::RenderPipeline,
+    id_pipeline: wgpu::RenderPipeline,
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -252,18 +253,44 @@ impl DwItemRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_dynamic_object_item"),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Bgra8Unorm,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: ID_TEXTURE_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                ],
+                // fs_dynamic_object_item's second output (id) has no matching
+                // target here and is ignored; the id target is rendered by
+                // id_pipeline. WebGL cannot mix blended/non-blended targets.
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let id_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Dynamic Object Icon ID Render Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_dynamic_object_item"),
+                buffers: &[DwIconVertex::desc(), DwItemInstanceRaw::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_dynamic_object_item_id"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: ID_TEXTURE_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -279,20 +306,19 @@ impl DwItemRenderer {
 
         Self {
             pipeline,
+            id_pipeline,
             vertex_buf,
             index_buf,
             bind_group,
         }
     }
 
-    pub fn render(
+    fn draw_items(
         &self,
         render_pass: &mut wgpu::RenderPass<'_>,
         dw_buf: &[DwChunkBuf],
         blockhead_instances: &Option<(wgpu::Buffer, u32)>,
     ) {
-        render_pass.set_pipeline(&self.pipeline);
-        render_pass.set_bind_group(0, &self.bind_group, &[]);
         render_pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
         render_pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint16);
         for dw_chunk_buf in dw_buf {
@@ -311,5 +337,27 @@ impl DwItemRenderer {
             render_pass.set_vertex_buffer(1, instance_buf.slice(..));
             render_pass.draw_indexed(0..DwIconVertex::INDICES.len() as u32, 0, 0..*num_instances);
         }
+    }
+
+    pub fn render(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        dw_buf: &[DwChunkBuf],
+        blockhead_instances: &Option<(wgpu::Buffer, u32)>,
+    ) {
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_bind_group(0, &self.bind_group, &[]);
+        self.draw_items(render_pass, dw_buf, blockhead_instances);
+    }
+
+    pub fn render_id(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        dw_buf: &[DwChunkBuf],
+        blockhead_instances: &Option<(wgpu::Buffer, u32)>,
+    ) {
+        render_pass.set_pipeline(&self.id_pipeline);
+        render_pass.set_bind_group(0, &self.bind_group, &[]);
+        self.draw_items(render_pass, dw_buf, blockhead_instances);
     }
 }

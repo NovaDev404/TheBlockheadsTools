@@ -107,7 +107,7 @@ struct TraversalResult {
 // 1x world = 16384, 16x world = 262144
 // Must be power of 2, or wrap_voxel_x will produce undefined behavior.
 // Enforced by Rust code.
-@group(0) @binding(11) var<uniform> world_dim_x: u32;
+@group(0) @binding(11) var<uniform> world_dim_x: vec4<u32>; // .x = world dim (padded to 16 bytes for WebGL)
 
 //!include id_uniform.wgsl
 
@@ -115,7 +115,8 @@ struct TraversalResult {
 @group(0) @binding(13) var<uniform> selected_id: IdUniform;
 
 @group(1) @binding(0) var mesh_id_texture: texture_2d<u32>;
-@group(1) @binding(1) var mesh_flags_texture: texture_2d<u32>;
+// Mesh flags are packed into the .w channel of mesh_normal
+@group(1) @binding(1) var mesh_normal_texture: texture_2d<f32>;
 
 // Was a storage buffer; see note on binding 3 above.
 @group(2) @binding(0) var voxel_data_texture: texture_2d<u32>;
@@ -124,7 +125,7 @@ fn wrap_voxel_x(x: i32) -> i32 {
     if render_settings.enable_cyclic == 0u {
         return x;
     }
-    let mask = i32(world_dim_x) - 1;
+    let mask = i32(world_dim_x.x) - 1;
     return x & mask; // works for negative numbers as well
 }
 
@@ -140,7 +141,7 @@ fn get_voxel_type(global_voxel_coords: vec3<i32>) -> u32 {
     if render_settings.enable_cyclic == 1u {
         voxel_x = wrap_voxel_x(global_voxel_coords.x);
     } else {
-        if global_voxel_coords.x < 0 || global_voxel_coords.x >= i32(world_dim_x) {
+        if global_voxel_coords.x < 0 || global_voxel_coords.x >= i32(world_dim_x.x) {
             return AIR_TYPE;
         }
         voxel_x = global_voxel_coords.x;
@@ -391,11 +392,13 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 
 struct FragmentOutput {
     @location(0) uv:           vec2<f32>,
+    // .w packs the combined per-pixel flags bitmask
     @location(1) normal:       vec4<f32>,
     @location(2) translucency: vec4<f32>,
-    @location(3) translucent_depth: f32,
-    @location(4) flags:        u32,
-    @builtin(frag_depth) depth: f32,
+    // .x = first translucent depth, .y = opaque voxel depth. Depth is
+    // written to a color target because sampling Depth32Float textures
+    // returns 0 on wgpu's GL backend (WebGL fallback).
+    @location(3) translucent_depth: vec2<f32>,
 }
 
 fn create_camera_ray(ndc: vec2<f32>) -> Ray {
@@ -442,7 +445,7 @@ fn intersect_world_bounds(ray: Ray) -> BoundingBoxIntersection {
     } else {
         // Non-cyclic: full AABB test
         let world_min_bound = vec3<f32>(0.0, world_min_y, world_min_z);
-        let world_max_bound = vec3<f32>(f32(world_dim_x), world_max_y, world_max_z);
+        let world_max_bound = vec3<f32>(f32(world_dim_x.x), world_max_y, world_max_z);
 
         let t_bottom = (world_min_bound - ray.origin) * ray.inv_direction;
         let t_top    = (world_max_bound - ray.origin) * ray.inv_direction;
@@ -470,7 +473,7 @@ fn initialize_dda(ray: Ray, start_t: f32) -> DDAState {
     state.current_voxel.y = clamp(state.current_voxel.y, 0, i32(WORLD_DIM_Y) - 1);
     state.current_voxel.z = clamp(state.current_voxel.z, 0, i32(WORLD_DIM_Z) - 1);
     if render_settings.enable_cyclic == 0u {
-        state.current_voxel.x = clamp(state.current_voxel.x, 0, i32(world_dim_x - 1));
+        state.current_voxel.x = clamp(state.current_voxel.x, 0, i32(world_dim_x.x - 1));
     }
 
     state.step_dir = sign(ray.direction);
@@ -489,7 +492,7 @@ fn initialize_dda(ray: Ray, start_t: f32) -> DDAState {
     if (ray.direction.y == 0.0) { state.t_delta.y = 1e9; }
     if (ray.direction.z == 0.0) { state.t_delta.z = 1e9; }
 
-    let world_max_bound = vec3<f32>(f32(world_dim_x), f32(WORLD_DIM_Y), f32(WORLD_DIM_Z)) * VOXEL_SIZE;
+    let world_max_bound = vec3<f32>(f32(world_dim_x.x), f32(WORLD_DIM_Y), f32(WORLD_DIM_Z)) * VOXEL_SIZE;
     let t_bottom = (vec3<f32>(0.0) - ray.origin) * ray.inv_direction;
     let t_top = (world_max_bound - ray.origin) * ray.inv_direction;
     let t_min_v = min(t_bottom, t_top);
@@ -574,7 +577,7 @@ fn traverse_world(ray: Ray, bounds: BoundingBoxIntersection) -> TraversalResult 
     // After the loop, render exit face if we left the world from within a non-air block
     if (solid_color.a < 1.0 && t_hit >= bounds.t_max && prev_voxel_type != AIR_TYPE) {
         let hit_point = ray.origin + ray.direction * bounds.t_max;
-        let clamped_hit_point = clamp(hit_point, vec3<f32>(0.0), vec3<f32>(f32(world_dim_x), f32(WORLD_DIM_Y), f32(WORLD_DIM_Z)));
+        let clamped_hit_point = clamp(hit_point, vec3<f32>(0.0), vec3<f32>(f32(world_dim_x.x), f32(WORLD_DIM_Y), f32(WORLD_DIM_Z)));
         render_and_blend(
             prev_voxel_type, clamped_hit_point, dda.face_normal, bounds.t_max, ray.direction,
             &solid_color, &translucency_color, &depth_hit, &first_translucent_t
@@ -589,7 +592,7 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
 
     let screen_size = vec2<f32>(textureDimensions(mesh_id_texture));
     let pixel_coords = vec2<i32>(in.uv * screen_size);
-    let mesh_flags = textureLoad(mesh_flags_texture, pixel_coords, 0).r;
+    let mesh_flags = u32(textureLoad(mesh_normal_texture, pixel_coords, 0).w + 0.5);
 
     let ndc_coords = vec2<f32>(in.uv.x * 2.0 - 1.0, (1.0 - in.uv.y) * 2.0 - 1.0);
     let ray = create_camera_ray(ndc_coords);
@@ -598,39 +601,41 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     if (!bounds_intersect.hit || bounds_intersect.t_min > bounds_intersect.t_max) {
         var output: FragmentOutput;
         output.uv           = vec2<f32>(0.0);
-        output.normal       = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+        // rgb is zeroed to match the old alpha-blended output (src.a = 0 kept
+        // the cleared target); only .w carries the flags now.
+        output.normal       = vec4<f32>(0.0, 0.0, 0.0, f32(mesh_flags));
         output.translucency = vec4<f32>(0.0);
-        output.translucent_depth = 1.0;
-        output.flags        = mesh_flags;
-        output.depth        = 1.0;
+        output.translucent_depth = vec2<f32>(1.0);
         return output;
     }
 
     let traversal = traverse_world(ray, bounds_intersect);
 
     var output: FragmentOutput;
-    output.translucency = vec4<f32>(traversal.translucency_color.rgb, traversal.translucency_color.a);
+    // Premultiplied alpha: the translucency target has no blending enabled
+    // (WebGL cannot mix blend states), so rgb is pre-multiplied by alpha here.
+    output.translucency = vec4<f32>(
+        traversal.translucency_color.rgb * traversal.translucency_color.a,
+        traversal.translucency_color.a
+    );
+    var trans_depth = 1.0;
     if (traversal.first_translucent_t != 1e9) {
-        output.translucent_depth = calculate_depth(traversal.first_translucent_t, ray);
-    } else {
-        output.translucent_depth = 1.0;
+        trans_depth = calculate_depth(traversal.first_translucent_t, ray);
     }
+    output.translucent_depth = vec2<f32>(trans_depth, 1.0);
 
     var flags = mesh_flags;
     if (traversal.hit_hovered_block)  { flags |= 1u; }
     if (traversal.hit_selected_block) { flags |= 2u; }
 
-    output.flags = flags;
-
     if (traversal.depth_hit.is_set) {
-        output.flags |= (1u << 3u); // Bit 3 is voxel_opaque
+        flags |= (1u << 3u); // Bit 3 is voxel_opaque
         output.uv     = traversal.depth_hit.uv;
-        output.normal = vec4<f32>(traversal.depth_hit.normal, 1.0);
-        output.depth  = calculate_depth(traversal.depth_hit.surface.distance, ray);
+        output.normal = vec4<f32>(traversal.depth_hit.normal, f32(flags));
+        output.translucent_depth.y = calculate_depth(traversal.depth_hit.surface.distance, ray);
     } else {
         output.uv     = vec2<f32>(0.0);
-        output.normal = vec4<f32>(0.0, 0.0, 1.0, 0.0);
-        output.depth  = 1.0;
+        output.normal = vec4<f32>(0.0, 0.0, 0.0, f32(flags));
     }
 
     return output;

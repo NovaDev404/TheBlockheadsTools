@@ -20,9 +20,11 @@
 @group(0) @binding(15) var ssao_sampler:         sampler;
 @group(0) @binding(16) var overlay_texture:      texture_2d<f32>;
 @group(0) @binding(17) var overlay_sampler:      sampler;
-@group(0) @binding(18) var flags_texture:        texture_2d<u32>;
-// Bound as texture_2d<f32> via DepthOnly-aspect views: textureLoad on
-// texture_depth_2d is not supported by wgpu's GLSL backend (WebGL fallback).
+// Per-pixel flags are packed into the .w channel of voxel_normal (binding 6)
+// Depth values written to color targets by the geometry passes: sampling
+// Depth32Float textures returns 0 on wgpu's GL backend (WebGL fallback).
+// mesh_depth_texture = R32Float color; voxel_depth_texture = .g of the
+// Rg16Float voxel_translucent_depth target.
 @group(0) @binding(19) var mesh_depth_texture:   texture_2d<f32>;
 @group(0) @binding(20) var voxel_depth_texture:  texture_2d<f32>;
 
@@ -128,7 +130,7 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4<f32> {
     let is_m_trans = m_translucent.a > 0.0;
     let is_v_trans = v_translucent.a > 0.0;
 
-    let flags = textureLoad(flags_texture, pixel_coords, 0).r;
+    let flags = u32(textureLoad(voxel_normal_texture, pixel_coords, 0).w + 0.5);
     // transparent mesh pixel can get occluded by opaque pixels in other objects
     // voxel won't because we are already doing ray marching
     let is_m_opaque = (flags & (1u << 2u)) != 0u;

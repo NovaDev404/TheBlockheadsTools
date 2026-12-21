@@ -1,7 +1,7 @@
 //!include camera_uniform.wgsl
 
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
-@group(0) @binding(1) var<uniform> world_dim_x: u32; // 1x world = 16384, 16x world = 262144
+@group(0) @binding(1) var<uniform> world_dim_x: vec4<u32>; // .x = world dim (padded to 16 bytes for WebGL) // 1x world = 16384, 16x world = 262144
 
 //!include render_settings.wgsl
 
@@ -21,7 +21,7 @@ fn wrap_voxel_x(x: f32) -> f32 {
     if render_settings.enable_cyclic == 0u {
         return x;
     }
-    let dim = f32(world_dim_x);
+    let dim = f32(world_dim_x.x);
     return x - dim * floor(x / dim);
 }
 
@@ -79,7 +79,7 @@ fn fs_grid(in: VertexOutput) -> @location(0) vec4<f32> {
     let world_pos = vec3<f32>(wrap_voxel_x(raw_world_pos.x), raw_world_pos.yz);
 
     // --- 3. Check World Boundaries ---
-    if (world_pos.x < 0.0 || world_pos.x > f32(world_dim_x) ||
+    if (world_pos.x < 0.0 || world_pos.x > f32(world_dim_x.x) ||
         world_pos.y < 0.0 || world_pos.y > WORLD_DIM_Y_F32) {
         discard;
     }

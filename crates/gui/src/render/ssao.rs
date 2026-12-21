@@ -170,16 +170,7 @@ impl SsaoRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 16,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Uint,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                // per-pixel flags are read from voxel_normal.w in the shader
             ],
         });
 
@@ -262,11 +253,16 @@ impl SsaoRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.voxel_depth_float_view),
+                    // .g channel holds the opaque voxel depth
+                    resource: wgpu::BindingResource::TextureView(
+                        &g_buffer.voxel_translucent_depth.view,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&g_buffer.voxel_depth.sampler),
+                    resource: wgpu::BindingResource::Sampler(
+                        &g_buffer.voxel_translucent_depth.sampler,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -282,11 +278,11 @@ impl SsaoRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_depth_float_view),
+                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_depth_color.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::Sampler(&g_buffer.mesh_depth.sampler),
+                    resource: wgpu::BindingResource::Sampler(&g_buffer.mesh_depth_color.sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 10,
@@ -311,10 +307,6 @@ impl SsaoRenderer {
                 wgpu::BindGroupEntry {
                     binding: 15,
                     resource: wgpu::BindingResource::Sampler(&g_buffer.voxel_uv.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 16,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.flags.view),
                 },
             ],
             label: Some("SSAO Bind Group"),
@@ -475,11 +467,16 @@ impl SsaoBlurRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.voxel_depth_float_view),
+                    // .g channel holds the opaque voxel depth
+                    resource: wgpu::BindingResource::TextureView(
+                        &g_buffer.voxel_translucent_depth.view,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&g_buffer.voxel_depth.sampler),
+                    resource: wgpu::BindingResource::Sampler(
+                        &g_buffer.voxel_translucent_depth.sampler,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,

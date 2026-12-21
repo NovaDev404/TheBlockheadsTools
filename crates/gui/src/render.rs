@@ -30,22 +30,19 @@ pub(crate) struct GeometryBuffer {
     voxel_normal: Texture,
     voxel_translucency: Texture,
     voxel_translucent_depth: Texture,
-    // 1 << 0 = hovered
-    // 1 << 1 = selected
-    // 1 << 2 = mesh_opaque
-    // 1 << 3 = voxel_opaque
-    mesh_flags: Texture,
-    flags: Texture,
+    // Per-pixel flags (hovered/selected/mesh_opaque/voxel_opaque) are packed
+    // into the .w channel of voxel_normal to stay within the 4 color
+    // attachment limit guaranteed by WebGPU.
     ssao_raw: Texture,
     ssao_blur: Texture,
     // transparent voxels needs depth texture of meshes to be obscured correctly during ray marching
     mesh_depth: Texture,
-    voxel_depth: Texture,
-    // DepthOnly-aspect views of the depth textures, for binding as
-    // texture_2d<f32> (Float sample type). textureLoad on texture_depth_2d
-    // is unsupported by wgpu's GLSL backend (WebGL fallback).
-    mesh_depth_float_view: wgpu::TextureView,
-    voxel_depth_float_view: wgpu::TextureView,
+    // Depth values are also written to regular color targets because
+    // sampling Depth32Float textures is broken on wgpu's GL backend
+    // (WebGL fallback): textureLoad via DepthOnly views returns 0.
+    mesh_depth_color: Texture,
+    // .r = first translucent depth, .g = opaque voxel depth (was R16Float;
+    // widened to Rg16Float so the voxel pass stays within 4 color targets)
     dyn_obj_id: Texture,
     overlay: Texture,
 }
@@ -95,19 +92,7 @@ impl GeometryBuffer {
             size,
             device,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            wgpu::TextureFormat::R16Float,
-        );
-        let mesh_flags = Texture::new(
-            size,
-            device,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            wgpu::TextureFormat::R8Uint,
-        );
-        let flags = Texture::new(
-            size,
-            device,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            wgpu::TextureFormat::R8Uint,
+            wgpu::TextureFormat::Rg16Float,
         );
         let downscale = 2;
         let ssao_raw_texture = Texture::new(
@@ -122,17 +107,17 @@ impl GeometryBuffer {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             wgpu::TextureFormat::R8Unorm,
         );
-        let voxel_depth = Texture::new(
-            size,
-            device,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            wgpu::TextureFormat::Depth32Float,
-        );
         let depth_texture = Texture::new(
             size,
             device,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             wgpu::TextureFormat::Depth32Float,
+        );
+        let mesh_depth_color = Texture::new(
+            size,
+            device,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureFormat::R32Float,
         );
         let dyn_obj_id_texture = Texture::new(
             size,
@@ -142,20 +127,6 @@ impl GeometryBuffer {
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             ID_TEXTURE_FORMAT,
         );
-        let mesh_depth_float_view =
-            depth_texture
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor {
-                    aspect: wgpu::TextureAspect::DepthOnly,
-                    ..Default::default()
-                });
-        let voxel_depth_float_view =
-            voxel_depth
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor {
-                    aspect: wgpu::TextureAspect::DepthOnly,
-                    ..Default::default()
-                });
         Self {
             size,
             mesh_uv,
@@ -165,14 +136,10 @@ impl GeometryBuffer {
             voxel_normal,
             voxel_translucency,
             voxel_translucent_depth,
-            mesh_flags,
-            flags,
             ssao_raw: ssao_raw_texture,
             ssao_blur: ssao_blur_texture,
-            voxel_depth,
-            mesh_depth_float_view,
-            voxel_depth_float_view,
             mesh_depth: depth_texture,
+            mesh_depth_color,
             dyn_obj_id: dyn_obj_id_texture,
             overlay: Texture::new(
                 size,
@@ -316,9 +283,11 @@ impl RenderResources {
         };
         let default_world_dim_x =
             voxel::VoxelRenderer::DEFAULT_WORLD_WIDTH_CHUNK * Chunk::NUM_BLOCK_PER_ROW as u32;
+        // Padded to 16 bytes: WebGL requires uniform binding sizes to be
+        // multiples of 16 (BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED is unsupported).
         let world_dim_x_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("World Dim X Buffer"),
-            contents: bytemuck::cast_slice(&[default_world_dim_x]),
+            contents: bytemuck::cast_slice(&[default_world_dim_x, 0, 0, 0]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let voxel_tex = voxel_util::create_texture(
@@ -528,6 +497,14 @@ impl RenderResources {
         self.dw_mesh.render(render_pass, dw_buf);
     }
 
+    pub fn render_mesh_translucency_pass(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        dw_buf: &[DwChunkBuf],
+    ) {
+        self.dw_mesh.render_translucency(render_pass, dw_buf);
+    }
+
     pub fn render_voxel_pass(&self, render_pass: &mut wgpu::RenderPass<'_>) {
         self.voxel.render(render_pass);
     }
@@ -545,6 +522,19 @@ impl RenderResources {
         }
         if render_settings.show_grid {
             self.grid.render(render_pass);
+        }
+    }
+
+    pub fn render_annotation_id_pass(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        dw_buf: &[DwChunkBuf],
+        render_settings: &RenderSettings,
+        blockhead_instances: &Option<(wgpu::Buffer, u32)>,
+    ) {
+        if render_settings.render_dw_item {
+            self.dw_item
+                .render_id(render_pass, dw_buf, blockhead_instances);
         }
     }
 
@@ -715,20 +705,12 @@ impl egui_wgpu::CallbackTrait for Render3dCallback {
                         },
                     }),
                     Some(wgpu::RenderPassColorAttachment {
-                        view: &r.g_buffer.mesh_translucency.view,
+                        view: &r.g_buffer.mesh_depth_color.view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &r.g_buffer.mesh_flags.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            // Depth 1.0 = far; must not clear to 0
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
                             store: wgpu::StoreOp::Store,
                         },
                     }),
@@ -750,9 +732,47 @@ impl egui_wgpu::CallbackTrait for Render3dCallback {
         }
 
         {
+            // Translucent mesh color. Split into its own pass because WebGL
+            // cannot mix blended and non-blended color targets in one pipeline.
+            let mut render_pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mesh translucency pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &r.g_buffer.mesh_translucency.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &r.g_buffer.mesh_depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            if self.render_settings.render_dw_mesh {
+                r.render_mesh_translucency_pass(&mut render_pass, &self.dw_chunks);
+            }
+        }
+
+        {
             let mut render_pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mesh translucent depth pass"),
-                color_attachments: &[],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &r.g_buffer.mesh_depth_color.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &r.g_buffer.mesh_depth.view,
                     depth_ops: Some(wgpu::Operations {
@@ -810,24 +830,8 @@ impl egui_wgpu::CallbackTrait for Render3dCallback {
                             store: wgpu::StoreOp::Store,
                         },
                     }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &r.g_buffer.flags.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
                 ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &r.g_buffer.voxel_depth.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -875,33 +879,48 @@ impl egui_wgpu::CallbackTrait for Render3dCallback {
         }
 
         {
+            // Annotation color pass. Split from the id pass because WebGL
+            // cannot mix blended and non-blended color targets in one pipeline.
             let mut render_pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("annotation pass"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &r.g_buffer.overlay.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &r.g_buffer.dyn_obj_id.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                ],
+                label: Some("annotation color pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &r.g_buffer.overlay.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
             r.render_annotation_pass(
+                &mut render_pass,
+                &self.dw_chunks,
+                &self.render_settings,
+                &self.blockhead_instances,
+            );
+        }
+
+        if self.render_settings.render_dw_item {
+            let mut render_pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("annotation id pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &r.g_buffer.dyn_obj_id.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            r.render_annotation_id_pass(
                 &mut render_pass,
                 &self.dw_chunks,
                 &self.render_settings,

@@ -2,6 +2,7 @@ use super::{DwChunkBuf, DwVertex, ID_TEXTURE_FORMAT, Texture};
 
 pub struct DwMeshRenderer {
     pipeline: wgpu::RenderPipeline,
+    translucency_pipeline: wgpu::RenderPipeline,
     translucent_depth_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
 }
@@ -169,20 +170,18 @@ impl DwMeshRenderer {
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
                     // slot 2: id
+                    // mesh_flags are packed into mesh_normal.w and the
+                    // translucency target is rendered by translucency_pipeline;
+                    // fs_main's extra outputs are ignored here.
                     Some(wgpu::ColorTargetState {
                         format: ID_TEXTURE_FORMAT,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
-                    // slot 3: translucency
+                    // slot 3: frag depth as color (depth textures can't be
+                    // sampled on the GL backend)
                     Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Bgra8Unorm,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    // slot 4: mesh_flags
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::R8Uint,
+                        format: wgpu::TextureFormat::R32Float,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
@@ -202,6 +201,39 @@ impl DwMeshRenderer {
             cache: None,
         });
 
+        let translucency_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("DW Translucency Pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[DwVertex::desc()],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_translucent"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Bgra8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
         let translucent_depth_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("DW Translucent Depth Pipeline"),
@@ -215,7 +247,11 @@ impl DwMeshRenderer {
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fs_translucent_depth"),
-                    targets: &[],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R32Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
@@ -233,14 +269,13 @@ impl DwMeshRenderer {
 
         Self {
             pipeline,
+            translucency_pipeline,
             translucent_depth_pipeline,
             bind_group,
         }
     }
 
-    pub fn render(&self, rpass: &mut wgpu::RenderPass<'_>, dw_buf: &[DwChunkBuf]) {
-        rpass.set_pipeline(&self.pipeline);
-        rpass.set_bind_group(0, &self.bind_group, &[]);
+    fn draw_meshes(&self, rpass: &mut wgpu::RenderPass<'_>, dw_buf: &[DwChunkBuf]) {
         for dw_chunk_buf in dw_buf {
             if dw_chunk_buf.faces_num_indices > 0 {
                 rpass.set_vertex_buffer(0, dw_chunk_buf.faces_vertex_buf.slice(..));
@@ -251,6 +286,18 @@ impl DwMeshRenderer {
                 rpass.draw_indexed(0..dw_chunk_buf.faces_num_indices, 0, 0..1);
             }
         }
+    }
+
+    pub fn render(&self, rpass: &mut wgpu::RenderPass<'_>, dw_buf: &[DwChunkBuf]) {
+        rpass.set_pipeline(&self.pipeline);
+        rpass.set_bind_group(0, &self.bind_group, &[]);
+        self.draw_meshes(rpass, dw_buf);
+    }
+
+    pub fn render_translucency(&self, rpass: &mut wgpu::RenderPass<'_>, dw_buf: &[DwChunkBuf]) {
+        rpass.set_pipeline(&self.translucency_pipeline);
+        rpass.set_bind_group(0, &self.bind_group, &[]);
+        self.draw_meshes(rpass, dw_buf);
     }
 
     pub fn render_translucent_depth(

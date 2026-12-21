@@ -657,7 +657,7 @@ pub mod voxel_util {
     // This method builds world_voxel with only 2 malloc!
     // This also turns out to help with I/O speed, based on observation that the editor
     // will likely never edit >95% of the chunks decompressed.
-    fn build_world_voxel(chunks: &Chunks, world_width_macro: usize) -> Vec<VoxelType> {
+    pub(crate) fn build_world_voxel(chunks: &Chunks, world_width_macro: usize) -> Vec<VoxelType> {
         let mut world_voxel = new_world_voxel(world_width_macro);
         let mut decompress_output = Vec::with_capacity(Chunk::NUM_BYTES);
         chunks
@@ -743,5 +743,48 @@ pub mod voxel_util {
                 depth_or_array_layers: 1,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use the_blockheads_tools_lib::game::db::world_db::WorldDb;
+
+    #[test]
+    fn inspect_voxel_layers() {
+        let path = std::env::var("WORLD_MDB").expect("set WORLD_MDB to a data.mdb path");
+        let data = std::fs::read(&path).unwrap();
+        let mut db = WorldDb::from_bytes(&data).unwrap();
+        let w = db.main.world_v2.world_width_macro as usize;
+        let voxels = voxel_util::build_world_voxel(&db.chunks, w);
+        eprintln!("world_width_macro={w} total_voxels={}", voxels.len());
+        // bg layer = index % 3 == 0 within each column triple
+        let mut sky = 0usize;
+        let mut air = 0usize;
+        let mut unknown = 0usize;
+        let mut other = 0usize;
+        for (i, v) in voxels.iter().enumerate() {
+            if i % 3 != 0 { continue; }
+            match v {
+                VoxelType::Sky => sky += 1,
+                VoxelType::Air => air += 1,
+                VoxelType::Unknown => unknown += 1,
+                _ => other += 1,
+            }
+        }
+        eprintln!("bg layer: sky={sky} air={air} unknown={unknown} other={other}");
+        // also count per z layer overall
+        for layer in 0..3 {
+            let mut counts = std::collections::HashMap::new();
+            for (i, v) in voxels.iter().enumerate() {
+                if i % 3 == layer {
+                    *counts.entry(*v as u16).or_insert(0usize) += 1;
+                }
+            }
+            let mut top: Vec<_> = counts.into_iter().collect();
+            top.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+            eprintln!("layer {layer} top: {top:?}");
+        }
     }
 }
