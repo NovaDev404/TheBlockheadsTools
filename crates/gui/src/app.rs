@@ -389,6 +389,7 @@ pub struct EditorApp {
     render_settings: RenderSettings,
     hd_textures_changed: bool,
     notice: Option<(String, f64)>,
+    is_mobile: bool,
 }
 
 impl EditorApp {
@@ -468,6 +469,7 @@ impl EditorApp {
             render_settings: RenderSettings::default(),
             hd_textures_changed: false,
             notice: None,
+            is_mobile: false,
         }
     }
 
@@ -536,141 +538,41 @@ impl EditorApp {
     }
 
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        ui.horizontal(|ui| {
-            if ui.button("Save").clicked()
-                && let Some(world_db) = self.world_db.as_mut()
-            {
-                self.chunk_cache.flush(world_db);
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(save_path) = rfd::FileDialog::new().pick_folder()
-                    && let Err(e) = world_db
-                        .to_path(save_path, DynArch::Arch64, true)
-                        .context(SaveWorldDbSnafu)
-                {
-                    self.save_err = Some(e);
-                }
-
+        if self.is_mobile {
+            ui.horizontal(|ui| {
+                self.render_save_button(ui);
                 #[cfg(target_arch = "wasm32")]
-                {
-                    let mut out_bytes = Vec::new();
-                    match world_db
-                        .write_to(&mut out_bytes, DynArch::Arch64)
-                        .context(SaveWorldDbSnafu)
-                    {
-                        Ok(()) => {
-                            let ctx = ui.ctx().clone();
-                            let save_status = self.save_status.clone();
-                            wasm_bindgen_futures::spawn_local(async move {
-                                let result = wasm_bindgen_futures::JsFuture::from(
-                                    world_editor_save(&out_bytes),
-                                )
-                                .await;
-                                let message = match result {
-                                    Ok(value) => value
-                                        .as_string()
-                                        .unwrap_or_else(|| "World saved.".to_owned()),
-                                    Err(error) => error
-                                        .as_string()
-                                        .unwrap_or_else(|| "Save failed.".to_owned()),
-                                };
-                                *save_status.lock().unwrap() = Some(message);
-                                ctx.request_repaint();
-                            });
-                        }
-                        Err(e) => self.save_err = Some(e),
-                    }
-                }
-            }
-
-            #[cfg(target_arch = "wasm32")]
-            {
-                let status = world_editor_server_status();
-                if !matches!(
-                    status.as_str(),
-                    "stopped" | "exited" | "not_started" | "not_managed"
-                ) {
-                    ui.colored_label(
-                        egui::Color32::LIGHT_RED,
-                        format!("Cannot save unless the server is off (status: {status})."),
-                    );
-                }
-                if let Some(message) = self.save_status.lock().unwrap().as_ref() {
-                    let color = if message.starts_with("Save failed") {
-                        egui::Color32::LIGHT_RED
-                    } else {
-                        egui::Color32::LIGHT_GREEN
-                    };
-                    ui.colored_label(color, message);
-                }
-            }
-
-            if ui
-                .add_enabled(self.edit_diff_stack.can_undo(), egui::Button::new("Undo"))
-                .on_hover_text("Ctrl+Z")
-                .clicked()
-            {
-                self.undo_edit();
-            }
-            if ui
-                .add_enabled(self.edit_diff_stack.can_redo(), egui::Button::new("Redo"))
-                .on_hover_text("Ctrl+Y")
-                .clicked()
-            {
-                self.redo_edit();
-            }
-
-            if ui.button("Reset Camera").clicked() {
-                if let Some(world_db) = self.world_db.as_ref() {
-                    let spawn_x = world_db.main.world_v2.start_portal_pos_x;
-                    let spawn_y = world_db.main.world_v2.start_portal_pos_y - 1;
-                    let world_width_macro = world_db.main.world_v2.world_width_macro;
-                    let world_block_width = world_width_macro * Chunk::NUM_BLOCK_PER_ROW as u32;
-                    let wrapped_spawn_x = (spawn_x as f32).rem_euclid(world_block_width as f32);
-                    *self.camera.world_offset_mut() =
-                        glam::Vec3::new(wrapped_spawn_x, spawn_y as f32, 20.0);
-                } else {
-                    *self.camera.world_offset_mut() = glam::Vec3::new(0.0, 0.0, 20.0);
-                }
-            }
-
-            ui.separator();
-            ui.toggle_value(&mut self.render_settings.show_grid, "Grid");
-            ui.toggle_value(&mut self.show_settings, "Settings");
-            ui.toggle_value(&mut self.show_world_info, "Info");
-
-            ui.separator();
-            if ui
-                .toggle_value(&mut (self.mode == Mode::View), "View")
-                .changed()
-            {
-                self.mode = Mode::View;
-            }
-            if ui
-                .toggle_value(&mut (self.mode == Mode::Edit), "Edit")
-                .changed()
-            {
-                self.mode = Mode::Edit;
-            }
-
-            ui.separator();
-            ui.label("Viewport center:");
-            ui.add(
-                egui::DragValue::new(&mut self.camera.world_offset_mut().x)
-                    .speed(0.1)
-                    .prefix("X: "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut self.camera.world_offset_mut().y)
-                    .speed(0.1)
-                    .prefix("Y: "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut self.camera.world_offset_mut().z)
-                    .speed(0.1)
-                    .range(Camera::MAX_BLOCK_Z..=Camera::MAX_Z)
-                    .prefix("Dist: "),
-            );
-        });
+                self.render_save_status(ui);
+                self.render_undo_redo_buttons(ui);
+                ui.separator();
+                self.render_mode_toggle(ui);
+                ui.separator();
+                ui.menu_button("More", |ui| {
+                    self.render_grid_toggle(ui);
+                    self.render_settings_toggle(ui);
+                    self.render_world_info_toggle(ui);
+                    ui.separator();
+                    self.render_reset_camera_button(ui);
+                    ui.separator();
+                    self.render_camera_drag_values(ui);
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                self.render_save_button(ui);
+                self.render_save_status(ui);
+                self.render_undo_redo_buttons(ui);
+                self.render_reset_camera_button(ui);
+                ui.separator();
+                self.render_grid_toggle(ui);
+                self.render_settings_toggle(ui);
+                self.render_world_info_toggle(ui);
+                ui.separator();
+                self.render_mode_toggle(ui);
+                ui.separator();
+                self.render_camera_drag_values(ui);
+            });
+        }
 
         if let Some(state) = frame.wgpu_render_state()
             && let Some(read_result) = self.file_reader.read_file()
@@ -692,6 +594,158 @@ impl EditorApp {
             #[cfg(not(target_arch = "wasm32"))]
             let _ = error_message;
         }
+    }
+
+    fn render_save_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Save").clicked()
+            && let Some(world_db) = self.world_db.as_mut()
+        {
+            self.chunk_cache.flush(world_db);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(save_path) = rfd::FileDialog::new().pick_folder()
+                && let Err(e) = world_db
+                    .to_path(save_path, DynArch::Arch64, true)
+                    .context(SaveWorldDbSnafu)
+            {
+                self.save_err = Some(e);
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut out_bytes = Vec::new();
+                match world_db
+                    .write_to(&mut out_bytes, DynArch::Arch64)
+                    .context(SaveWorldDbSnafu)
+                {
+                    Ok(()) => {
+                        let ctx = ui.ctx().clone();
+                        let save_status = self.save_status.clone();
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let result =
+                                wasm_bindgen_futures::JsFuture::from(world_editor_save(&out_bytes))
+                                    .await;
+                            let message = match result {
+                                Ok(value) => value
+                                    .as_string()
+                                    .unwrap_or_else(|| "World saved.".to_owned()),
+                                Err(error) => error
+                                    .as_string()
+                                    .unwrap_or_else(|| "Save failed.".to_owned()),
+                            };
+                            *save_status.lock().unwrap() = Some(message);
+                            ctx.request_repaint();
+                        });
+                    }
+                    Err(e) => self.save_err = Some(e),
+                }
+            }
+        }
+    }
+
+    fn render_save_status(&self, ui: &mut egui::Ui) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let status = world_editor_server_status();
+            if !matches!(
+                status.as_str(),
+                "stopped" | "exited" | "not_started" | "not_managed"
+            ) {
+                ui.colored_label(
+                    egui::Color32::LIGHT_RED,
+                    format!("Cannot save unless the server is off (status: {status})."),
+                );
+            }
+            if let Some(message) = self.save_status.lock().unwrap().as_ref() {
+                let color = if message.starts_with("Save failed") {
+                    egui::Color32::LIGHT_RED
+                } else {
+                    egui::Color32::LIGHT_GREEN
+                };
+                ui.colored_label(color, message);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = ui;
+    }
+
+    fn render_undo_redo_buttons(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .add_enabled(self.edit_diff_stack.can_undo(), egui::Button::new("Undo"))
+            .on_hover_text("Ctrl+Z")
+            .clicked()
+        {
+            self.undo_edit();
+        }
+        if ui
+            .add_enabled(self.edit_diff_stack.can_redo(), egui::Button::new("Redo"))
+            .on_hover_text("Ctrl+Y")
+            .clicked()
+        {
+            self.redo_edit();
+        }
+    }
+
+    fn render_reset_camera_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Reset Camera").clicked() {
+            if let Some(world_db) = self.world_db.as_ref() {
+                let spawn_x = world_db.main.world_v2.start_portal_pos_x;
+                let spawn_y = world_db.main.world_v2.start_portal_pos_y - 1;
+                let world_width_macro = world_db.main.world_v2.world_width_macro;
+                let world_block_width = world_width_macro * Chunk::NUM_BLOCK_PER_ROW as u32;
+                let wrapped_spawn_x = (spawn_x as f32).rem_euclid(world_block_width as f32);
+                *self.camera.world_offset_mut() =
+                    glam::Vec3::new(wrapped_spawn_x, spawn_y as f32, 20.0);
+            } else {
+                *self.camera.world_offset_mut() = glam::Vec3::new(0.0, 0.0, 20.0);
+            }
+        }
+    }
+
+    fn render_grid_toggle(&mut self, ui: &mut egui::Ui) {
+        ui.toggle_value(&mut self.render_settings.show_grid, "Grid");
+    }
+
+    fn render_settings_toggle(&mut self, ui: &mut egui::Ui) {
+        ui.toggle_value(&mut self.show_settings, "Settings");
+    }
+
+    fn render_world_info_toggle(&mut self, ui: &mut egui::Ui) {
+        ui.toggle_value(&mut self.show_world_info, "Info");
+    }
+
+    fn render_mode_toggle(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .toggle_value(&mut (self.mode == Mode::View), "View")
+            .changed()
+        {
+            self.mode = Mode::View;
+        }
+        if ui
+            .toggle_value(&mut (self.mode == Mode::Edit), "Edit")
+            .changed()
+        {
+            self.mode = Mode::Edit;
+        }
+    }
+
+    fn render_camera_drag_values(&mut self, ui: &mut egui::Ui) {
+        ui.label("Viewport center:");
+        ui.add(
+            egui::DragValue::new(&mut self.camera.world_offset_mut().x)
+                .speed(0.1)
+                .prefix("X: "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut self.camera.world_offset_mut().y)
+                .speed(0.1)
+                .prefix("Y: "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut self.camera.world_offset_mut().z)
+                .speed(0.1)
+                .range(Camera::MAX_BLOCK_Z..=Camera::MAX_Z)
+                .prefix("Dist: "),
+        );
     }
 
     fn render_block_info(ui: &mut egui::Ui, mut block: BlockViewMut<'_>) -> bool {
@@ -1974,6 +2028,7 @@ impl eframe::App for EditorApp {
         self.try_read_id(frame);
         self.fps_counter.update(ctx.input(|i| i.time));
         self.handle_edit_shortcuts(ctx);
+        self.is_mobile = ctx.input(|i| i.content_rect().width() < 700.0);
 
         egui::TopBottomPanel::new(egui::panel::TopBottomSide::Top, "menu").show(ctx, |ui| {
             self.render_menu_bar(ui, frame);
