@@ -41,7 +41,10 @@ pub(crate) struct GeometryBuffer {
     // transparent voxels needs depth texture of meshes to be obscured correctly during ray marching
     mesh_depth: Texture,
     voxel_depth: Texture,
-    // A DepthOnly-aspect view of voxel_depth, for binding as texture_2d<f32> (Float sample type).
+    // DepthOnly-aspect views of the depth textures, for binding as
+    // texture_2d<f32> (Float sample type). textureLoad on texture_depth_2d
+    // is unsupported by wgpu's GLSL backend (WebGL fallback).
+    mesh_depth_float_view: wgpu::TextureView,
     voxel_depth_float_view: wgpu::TextureView,
     dyn_obj_id: Texture,
     overlay: Texture,
@@ -139,6 +142,13 @@ impl GeometryBuffer {
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             ID_TEXTURE_FORMAT,
         );
+        let mesh_depth_float_view =
+            depth_texture
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor {
+                    aspect: wgpu::TextureAspect::DepthOnly,
+                    ..Default::default()
+                });
         let voxel_depth_float_view =
             voxel_depth
                 .texture
@@ -160,6 +170,7 @@ impl GeometryBuffer {
             ssao_raw: ssao_raw_texture,
             ssao_blur: ssao_blur_texture,
             voxel_depth,
+            mesh_depth_float_view,
             voxel_depth_float_view,
             mesh_depth: depth_texture,
             dyn_obj_id: dyn_obj_id_texture,
@@ -210,6 +221,7 @@ pub struct RenderResources {
     has_new_copy: Arc<AtomicBool>,
 
     voxel: voxel::VoxelRenderer,
+    voxel_tex: Texture,
     dw_item: item::DwItemRenderer,
     dw_mesh: mesh::DwMeshRenderer,
     grid: grid::GridRenderer,
@@ -309,17 +321,19 @@ impl RenderResources {
             contents: bytemuck::cast_slice(&[default_world_dim_x]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let voxel_buf = voxel_util::create_buffer(
+        let voxel_tex = voxel_util::create_texture(
             device,
+            queue,
             voxel::VoxelRenderer::DEFAULT_WORLD_WIDTH_CHUNK as usize,
         );
 
         Self {
             voxel: voxel::VoxelRenderer::new(
                 device,
+                queue,
                 &camera_buf,
                 world_dim_x_buf.clone(),
-                voxel_buf.clone(),
+                &voxel_tex,
                 &selected_block_buf,
                 &hover_on_block_buf,
                 &hover_on_id_buf,
@@ -330,6 +344,7 @@ impl RenderResources {
                 &reflect_texture,
                 &destruct_texture,
             ),
+            voxel_tex,
             dw_item: item::DwItemRenderer::new(
                 device,
                 &camera_buf,
@@ -394,19 +409,20 @@ impl RenderResources {
         }
     }
 
-    pub fn voxel_buf(&self) -> &wgpu::Buffer {
-        &self.voxel.voxel_buf
+    pub fn voxel_tex(&self) -> &Texture {
+        &self.voxel_tex
     }
 
-    pub fn replace_voxel_buf(
+    pub fn replace_voxel_tex(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        new_voxel_buf: wgpu::Buffer,
+        new_voxel_tex: Texture,
         world_dim_x: u32,
     ) {
+        self.voxel_tex = new_voxel_tex;
         self.voxel
-            .replace_voxel_buf(device, queue, new_voxel_buf, world_dim_x);
+            .replace_voxel_tex(device, queue, &self.voxel_tex, world_dim_x);
     }
 
     pub fn resize(&mut self, size: (u32, u32), device: &wgpu::Device) {
@@ -439,14 +455,14 @@ impl RenderResources {
 
         // Recreate renderers that depend on these textures, preserving world state.
         let world_dim_x_buf = self.voxel.world_dim_x_buf.clone();
-        let voxel_buf = self.voxel.voxel_buf.clone();
 
         // Recreate voxel renderer
         self.voxel = voxel::VoxelRenderer::new(
             device,
+            queue,
             &self.camera_buf,
             world_dim_x_buf.clone(),
-            voxel_buf.clone(),
+            &self.voxel_tex,
             &self.selected_block_buf,
             &self.hover_on_block_buf,
             &self.hover_on_id_buf,

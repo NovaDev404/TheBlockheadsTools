@@ -569,7 +569,8 @@ impl VoxelType {
 
 pub mod voxel_util {
     use super::VoxelType;
-    use eframe::wgpu::{self, util::DeviceExt};
+    use crate::gpu::Texture;
+    use eframe::wgpu;
     use the_blockheads_tools_lib::game::{
         chunk::{Chunk, ChunkView, Chunks},
         coord::{ChunkBlockCoord, ChunkCoord},
@@ -578,15 +579,51 @@ pub mod voxel_util {
     const NUM_VOXEL_DEPTH: usize = 3;
     const NUM_BLOCK_PER_CHUNK: usize =
         Chunk::NUM_BLOCK_PER_ROW * Chunk::NUM_BLOCK_PER_COL * NUM_VOXEL_DEPTH; // 3 layers
+    // u32 words per chunk column (two u16 voxels per word)
+    const NUM_WORDS_PER_CHUNK: usize = NUM_BLOCK_PER_CHUNK / 2;
+    // Chunk columns per texture row: 4 * 1536 words = 6144 words/row.
+    // Must match VOXEL_DATA_TEX_WIDTH in render/shader/voxel.wgsl.
+    pub const VOXEL_DATA_TEX_WIDTH: u32 = 6144;
+    const CHUNK_COLS_PER_ROW: usize = VOXEL_DATA_TEX_WIDTH as usize / NUM_WORDS_PER_CHUNK;
 
+    fn voxel_tex_height(world_width_macro: usize) -> u32 {
+        (world_width_macro * Chunks::NUM_CHUNK_PER_COL / CHUNK_COLS_PER_ROW) as u32
+    }
+
+    // The voxel world is stored in an R32Uint texture instead of a storage
+    // buffer because WebGL (wgpu's fallback backend) does not support storage
+    // buffers in the fragment stage.
     // Costly function - only call this once or VRAM nuked
     // Contains flattened block type, 512 * 32 * (32 * 32 * 3) blocks
-    pub fn create_buffer(device: &wgpu::Device, world_width_macro: usize) -> wgpu::Buffer {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Global Voxel Data Buffer"),
-            contents: bytemuck::cast_slice(&new_world_voxel(world_width_macro)),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        })
+    pub fn create_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world_width_macro: usize,
+    ) -> Texture {
+        let texture = Texture::new(
+            (VOXEL_DATA_TEX_WIDTH, voxel_tex_height(world_width_macro)),
+            device,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            wgpu::TextureFormat::R32Uint,
+        );
+        // Initialize with air, matching the previous buffer contents.
+        let world_voxel = new_world_voxel(world_width_macro);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&world_voxel),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(VOXEL_DATA_TEX_WIDTH * 4),
+                rows_per_image: None,
+            },
+            texture.texture_size,
+        );
+        texture
     }
 
     fn new_world_voxel(world_width_macro: usize) -> Vec<VoxelType> {
@@ -639,17 +676,37 @@ pub mod voxel_util {
 
     pub fn set_chunks(
         queue: &wgpu::Queue,
-        voxel_buffer: &wgpu::Buffer,
+        voxel_texture: &Texture,
         chunks: &mut Chunks,
         world_width_macro: usize,
     ) {
         let world_voxel = build_world_voxel(chunks, world_width_macro);
-        queue.write_buffer(voxel_buffer, 0, bytemuck::cast_slice(&world_voxel));
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &voxel_texture.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&world_voxel),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(VOXEL_DATA_TEX_WIDTH * 4),
+                rows_per_image: None,
+            },
+            // Only upload the rows this world occupies; the texture may be
+            // larger when it was allocated for a wider world.
+            wgpu::Extent3d {
+                width: VOXEL_DATA_TEX_WIDTH,
+                height: voxel_tex_height(world_width_macro),
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     pub fn set_chunk<I: Into<ChunkCoord>>(
         queue: &wgpu::Queue,
-        voxel_buffer: &wgpu::Buffer,
+        voxel_texture: &Texture,
         coord: I,
         chunk: &Chunk,
     ) {
@@ -657,13 +714,34 @@ pub mod voxel_util {
         fill_chunk_voxel(chunk.view(), &mut blocks);
 
         let chunk_coord: ChunkCoord = coord.into();
-        let offset = (chunk_coord.x() * Chunk::NUM_BLOCK_PER_COL as u32 + chunk_coord.y() as u32)
-            * NUM_BLOCK_PER_CHUNK as u32;
+        // Chunk column index in the flattened world; each column is
+        // NUM_WORDS_PER_CHUNK u32 texels.
+        let column = chunk_coord.x() * Chunks::NUM_CHUNK_PER_COL as u32 + chunk_coord.y() as u32;
+        let word_offset = column * NUM_WORDS_PER_CHUNK as u32;
+        let origin = wgpu::Origin3d {
+            x: word_offset % VOXEL_DATA_TEX_WIDTH,
+            y: word_offset / VOXEL_DATA_TEX_WIDTH,
+            z: 0,
+        };
 
-        queue.write_buffer(
-            voxel_buffer,
-            offset as u64 * size_of::<u16>() as u64,
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &voxel_texture.texture,
+                mip_level: 0,
+                origin,
+                aspect: wgpu::TextureAspect::All,
+            },
             bytemuck::cast_slice(&blocks),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(NUM_WORDS_PER_CHUNK as u32 * 4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: NUM_WORDS_PER_CHUNK as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
     }
 }

@@ -21,8 +21,10 @@
 @group(0) @binding(16) var overlay_texture:      texture_2d<f32>;
 @group(0) @binding(17) var overlay_sampler:      sampler;
 @group(0) @binding(18) var flags_texture:        texture_2d<u32>;
-@group(0) @binding(19) var mesh_depth_texture:   texture_depth_2d;
-@group(0) @binding(20) var voxel_depth_texture:  texture_depth_2d;
+// Bound as texture_2d<f32> via DepthOnly-aspect views: textureLoad on
+// texture_depth_2d is not supported by wgpu's GLSL backend (WebGL fallback).
+@group(0) @binding(19) var mesh_depth_texture:   texture_2d<f32>;
+@group(0) @binding(20) var voxel_depth_texture:  texture_2d<f32>;
 
 //!include surface.wgsl
 
@@ -118,7 +120,7 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4<f32> {
     // Translucency blend
     let m_translucent = textureLoad(mesh_translucency_texture, pixel_coords, 0);
     let v_translucent = textureLoad(voxel_translucency_texture, pixel_coords, 0);
-    let m_depth = textureLoad(mesh_depth_texture, pixel_coords, 0);
+    let m_depth = textureLoad(mesh_depth_texture, pixel_coords, 0).r;
     let v_trans_d = textureLoad(voxel_translucent_depth_texture, pixel_coords, 0).r;
 
     var composed = solid_color;

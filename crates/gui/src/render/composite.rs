@@ -195,23 +195,23 @@ impl CompositeRenderer {
                         },
                         count: None,
                     },
-                    // mesh_depth
+                    // mesh_depth (float view of the depth texture; see shader comment)
                     wgpu::BindGroupLayoutEntry {
                         binding: 19,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
                             view_dimension: wgpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
                         count: None,
                     },
-                    // voxel_depth
+                    // voxel_depth (float view of the depth texture; see shader comment)
                     wgpu::BindGroupLayoutEntry {
                         binding: 20,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
                             view_dimension: wgpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
@@ -474,11 +474,11 @@ impl CompositeRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 19,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_depth.view),
+                    resource: wgpu::BindingResource::TextureView(&g_buffer.mesh_depth_float_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 20,
-                    resource: wgpu::BindingResource::TextureView(&g_buffer.voxel_depth.view),
+                    resource: wgpu::BindingResource::TextureView(&g_buffer.voxel_depth_float_view),
                 },
             ],
             label: Some("Composite Buffer Bind Group"),

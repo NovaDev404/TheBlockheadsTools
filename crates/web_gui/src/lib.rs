@@ -23,8 +23,8 @@ pub async fn start(canvas: HtmlCanvasElement, data: Option<Vec<u8>>) {
         *WORLD_DATA.lock().unwrap() = Some(world_data);
     }
 
-    // Request WebGPU's 128 MiB baseline for each byte-packed voxel segment.
-    const VOXEL_SEGMENT_BYTES: u64 = 128 * 1024 * 1024;
+    // Request WebGPU's 128 MiB baseline for large GPU buffers.
+    const GPU_BUFFER_BYTES: u64 = 128 * 1024 * 1024;
 
     // Try WebGPU with high limits first
     let webgpu_options = {
@@ -35,8 +35,7 @@ pub async fn start(canvas: HtmlCanvasElement, data: Option<Vec<u8>>) {
                     label: Some("egui wgpu device"),
                     required_limits: eframe::wgpu::Limits {
                         max_texture_dimension_2d: 8192,
-                        max_buffer_size: VOXEL_SEGMENT_BYTES,
-                        max_storage_buffer_binding_size: VOXEL_SEGMENT_BYTES as u32,
+                        max_buffer_size: GPU_BUFFER_BYTES,
                         ..eframe::wgpu::Limits::default()
                     },
                     ..Default::default()

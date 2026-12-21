@@ -25,8 +25,8 @@ fn get_surface(
     surf.is_voxel = false;
 
     if (mesh_has_opaque && voxel_has_opaque) {
-        let m_depth = textureLoad(mesh_depth_texture, pixel_coords, 0);
-        let v_depth = textureLoad(voxel_depth_texture, pixel_coords, 0);
+        let m_depth = textureLoad(mesh_depth_texture, pixel_coords, 0).r;
+        let v_depth = textureLoad(voxel_depth_texture, pixel_coords, 0).r;
         if (m_depth < v_depth + 1e-3) {
             surf.depth = m_depth;
             surf.normal = textureSampleLevel(mesh_normal_texture, mesh_normal_sampler, in_uv, 0.0).rgb;
@@ -37,11 +37,11 @@ fn get_surface(
             surf.is_voxel = true;
         }
     } else if (mesh_has_opaque) {
-        surf.depth = textureLoad(mesh_depth_texture, pixel_coords, 0);
+        surf.depth = textureLoad(mesh_depth_texture, pixel_coords, 0).r;
         surf.normal = textureSampleLevel(mesh_normal_texture, mesh_normal_sampler, in_uv, 0.0).rgb;
         surf.is_mesh = true;
     } else if (voxel_has_opaque) {
-        surf.depth = textureLoad(voxel_depth_texture, pixel_coords, 0);
+        surf.depth = textureLoad(voxel_depth_texture, pixel_coords, 0).r;
         surf.normal = textureSampleLevel(voxel_normal_texture, voxel_normal_sampler, in_uv, 0.0).rgb;
         surf.is_voxel = true;
     }
@@ -59,13 +59,13 @@ fn get_surface_depth_only(
     let voxel_has_opaque = (flags & (1u << 3u)) != 0u;
 
     if (mesh_has_opaque && voxel_has_opaque) {
-        let m_depth = textureLoad(mesh_depth_texture, pixel_coords, 0);
-        let v_depth = textureLoad(voxel_depth_texture, pixel_coords, 0);
+        let m_depth = textureLoad(mesh_depth_texture, pixel_coords, 0).r;
+        let v_depth = textureLoad(voxel_depth_texture, pixel_coords, 0).r;
         return min(m_depth, v_depth);
     } else if (mesh_has_opaque) {
-        return textureLoad(mesh_depth_texture, pixel_coords, 0);
+        return textureLoad(mesh_depth_texture, pixel_coords, 0).r;
     } else if (voxel_has_opaque) {
-        return textureLoad(voxel_depth_texture, pixel_coords, 0);
+        return textureLoad(voxel_depth_texture, pixel_coords, 0).r;
     }
 
     return 1.0;

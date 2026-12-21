@@ -3,7 +3,7 @@
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
 @group(0) @binding(1) var voxel_normal_texture: texture_2d<f32>;
 @group(0) @binding(2) var voxel_normal_sampler: sampler;
-@group(0) @binding(3) var voxel_depth_texture: texture_depth_2d;
+@group(0) @binding(3) var voxel_depth_texture: texture_2d<f32>;
 @group(0) @binding(4) var voxel_depth_sampler: sampler;
 
 struct SsaoUniform {
@@ -17,7 +17,7 @@ struct SsaoUniform {
 @group(0) @binding(5) var<uniform> ssao_data: SsaoUniform;
 @group(0) @binding(6) var noise_texture: texture_2d<f32>;
 @group(0) @binding(7) var noise_sampler: sampler;
-@group(0) @binding(8) var mesh_depth_texture: texture_depth_2d;
+@group(0) @binding(8) var mesh_depth_texture: texture_2d<f32>;
 @group(0) @binding(9) var mesh_depth_sampler: sampler;
 @group(0) @binding(10) var mesh_normal_texture: texture_2d<f32>;
 @group(0) @binding(11) var mesh_normal_sampler: sampler;

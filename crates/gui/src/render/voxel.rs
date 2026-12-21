@@ -1,9 +1,8 @@
 use super::{GeometryBuffer, Texture, VoxelType};
-use eframe::wgpu::{self, util::DeviceExt};
+use eframe::wgpu;
 
 // Raymarch voxel renderer
 pub struct VoxelRenderer {
-    pub voxel_buf: wgpu::Buffer,
     pub world_dim_x_buf: wgpu::Buffer,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -21,9 +20,10 @@ impl VoxelRenderer {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         camera_buf: &wgpu::Buffer,
         world_dim_x_buf: wgpu::Buffer,
-        voxel_buf: wgpu::Buffer,
+        voxel_tex: &Texture,
         selected_block_buf: &wgpu::Buffer,
         hover_on_block_buf: &wgpu::Buffer,
         hover_on_id_buf: &wgpu::Buffer,
@@ -45,11 +45,36 @@ impl VoxelRenderer {
             .iter()
             .flat_map(|v| v.map(|v| v as u32))
             .collect::<Vec<_>>();
-        let uv_at_face_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Texture UV Atlas Buffer"),
-            contents: bytemuck::cast_slice(&uv_face_u32),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        });
+        // Pad the row to a multiple of 64 texels so bytes_per_row stays a
+        // multiple of 256 for write_texture.
+        let atlas_width = (uv_face_u32.len() as u32).div_ceil(64) * 64;
+        let mut atlas_data = vec![0u32; atlas_width as usize];
+        atlas_data[..uv_face_u32.len()].copy_from_slice(&uv_face_u32);
+        let atlas_texture = Texture::new(
+            (atlas_width, 1),
+            device,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            wgpu::TextureFormat::R32Uint,
+        );
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &atlas_texture.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&atlas_data),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(atlas_width * 4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: atlas_width,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
 
         // --- Group 0: static uniforms + textures ---
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -86,10 +111,10 @@ impl VoxelRenderer {
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -214,7 +239,7 @@ impl VoxelRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: uv_at_face_buf.as_entire_binding(),
+                    resource: wgpu::BindingResource::TextureView(&atlas_texture.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -296,14 +321,14 @@ impl VoxelRenderer {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Voxel Data Bind Group Layout"),
                 entries: &[
-                    // voxel storage buffer
+                    // voxel data texture
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
                         visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Uint,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
                         },
                         count: None,
                     },
@@ -311,7 +336,7 @@ impl VoxelRenderer {
             });
 
         let voxel_bind_group =
-            Self::create_voxel_bind_group(device, &voxel_bind_group_layout, &voxel_buf);
+            Self::create_voxel_bind_group(device, &voxel_bind_group_layout, voxel_tex);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Render Pipeline Layout"),
@@ -393,7 +418,6 @@ impl VoxelRenderer {
             buffer_bind_group,
             voxel_bind_group_layout,
             voxel_bind_group,
-            voxel_buf,
             world_dim_x_buf,
         }
     }
@@ -422,13 +446,13 @@ impl VoxelRenderer {
     fn create_voxel_bind_group(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        voxel_buf: &wgpu::Buffer,
+        voxel_tex: &Texture,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: voxel_buf.as_entire_binding(),
+                resource: wgpu::BindingResource::TextureView(&voxel_tex.view),
             }],
             label: Some("Voxel Data Bind Group"),
         })
@@ -439,11 +463,11 @@ impl VoxelRenderer {
             Self::create_buffer_bind_group(device, &self.buffer_bind_group_layout, g_buffer);
     }
 
-    pub fn replace_voxel_buf(
+    pub fn replace_voxel_tex(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        new_voxel_buf: wgpu::Buffer,
+        voxel_tex: &Texture,
         world_dim_x: u32,
     ) {
         queue.write_buffer(
@@ -451,9 +475,8 @@ impl VoxelRenderer {
             0,
             bytemuck::cast_slice(&[world_dim_x]),
         );
-        self.voxel_buf = new_voxel_buf;
         self.voxel_bind_group =
-            Self::create_voxel_bind_group(device, &self.voxel_bind_group_layout, &self.voxel_buf);
+            Self::create_voxel_bind_group(device, &self.voxel_bind_group_layout, voxel_tex);
     }
 
     pub fn render(&self, render_pass: &mut wgpu::RenderPass<'_>) {

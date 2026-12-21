@@ -15,6 +15,10 @@ const WORLD_DIM_Z: u32 = CHUNK_DIM_Z; // World is flat, only one chunk deep in Z
 // Iterate finite amount of steps or GPU on fire
 const MAX_VOXEL_TRAVERSAL_STEPS: u32 = 10u;
 
+// Voxel data texture layout: R32Uint, each texel packs two u16 voxel types.
+// 4 chunk columns (1536 words each) per row -> 6144 words/row.
+const VOXEL_DATA_TEX_WIDTH: u32 = 6144u;
+
 // Face IDs are not used for coloring anymore but are good for reference
 const FACE_PX: u32 = 0u;
 const FACE_NX: u32 = 1u;
@@ -86,7 +90,9 @@ struct TraversalResult {
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
 @group(0) @binding(1) var texture_atlas: texture_2d<f32>;
 @group(0) @binding(2) var texture_sampler: sampler;
-@group(0) @binding(3) var<storage, read> texture_uv_atlas_indices: array<u32>; // UV atlas storing single u16 tile indices
+// Was a storage buffer; textures are used instead because WebGL (wgpu's
+// fallback backend) does not support storage buffers in the fragment stage.
+@group(0) @binding(3) var texture_uv_atlas_indices: texture_2d<u32>; // UV atlas storing single u16 tile indices
 @group(0) @binding(4) var<uniform> selected_block: vec4<u32>;
 @group(0) @binding(5) var<uniform> hover_on_block: vec4<u32>;
 
@@ -111,7 +117,8 @@ struct TraversalResult {
 @group(1) @binding(0) var mesh_id_texture: texture_2d<u32>;
 @group(1) @binding(1) var mesh_flags_texture: texture_2d<u32>;
 
-@group(2) @binding(0) var<storage, read> voxel_data: array<u32>;
+// Was a storage buffer; see note on binding 3 above.
+@group(2) @binding(0) var voxel_data_texture: texture_2d<u32>;
 
 fn wrap_voxel_x(x: i32) -> i32 {
     if render_settings.enable_cyclic == 0u {
@@ -154,7 +161,15 @@ fn get_voxel_type(global_voxel_coords: vec3<i32>) -> u32 {
 
     let final_index = chunk_offset + local_voxel_index;
 
-    let data = voxel_data[final_index >> 1];
+    let word_index = final_index >> 1;
+    let data = textureLoad(
+        voxel_data_texture,
+        vec2<i32>(
+            i32(word_index % VOXEL_DATA_TEX_WIDTH),
+            i32(word_index / VOXEL_DATA_TEX_WIDTH),
+        ),
+        0,
+    ).r;
     if ((final_index & 1) != 0) {
         return data >> 16;
     } else {
@@ -164,7 +179,7 @@ fn get_voxel_type(global_voxel_coords: vec3<i32>) -> u32 {
 
 fn get_atlas_uv(voxel_type: u32, hit_face_id: u32, uv_on_face: vec2<f32>) -> vec2<f32> {
     let atlas_index_lookup = voxel_type * 6u + hit_face_id;
-    let tile_index = texture_uv_atlas_indices[atlas_index_lookup];
+    let tile_index = textureLoad(texture_uv_atlas_indices, vec2<i32>(i32(atlas_index_lookup), 0), 0).r;
     let tile_x = f32(tile_index % TILES_PER_ROW);
     let tile_y = f32(tile_index / TILES_PER_ROW);
     let uv_min_tile = vec2<f32>(tile_x * TILE_SIZE_UV, tile_y * TILE_SIZE_UV);

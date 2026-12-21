@@ -3,7 +3,7 @@ use super::{
     dw_impl::{DwUiContext, InfoUi, ObjFlags, block_content_type_drop_menu, block_type_drop_menu},
     fps_counter::FpsCounter,
     gpu::{
-        Camera, GpuCoord, RenderSettings,
+        Camera, GpuCoord, RenderSettings, Texture,
         dw::{DwBuf, DwChunkObjId, DwChunkObjIdUniform, ObjectType},
         voxel_util,
     },
@@ -238,10 +238,10 @@ impl ChunkCache {
         }
     }
 
-    fn update_voxels(&mut self, queue: &wgpu::Queue, voxel_buf: &wgpu::Buffer) {
+    fn update_voxels(&mut self, queue: &wgpu::Queue, voxel_tex: &Texture) {
         for coord in self.voxel_outdated.drain() {
             if let Some(chunk) = self.decompressed_chunks.get(&coord) {
-                voxel_util::set_chunk(queue, voxel_buf, coord, chunk);
+                voxel_util::set_chunk(queue, voxel_tex, coord, chunk);
             }
         }
     }
@@ -498,16 +498,16 @@ impl EditorApp {
             .map(|db| db.main.world_v2.world_width_macro)
             .unwrap_or(0);
         if new_world_width_macro != old_world_width_macro {
-            render_resources.replace_voxel_buf(
+            render_resources.replace_voxel_tex(
                 device,
                 queue,
-                voxel_util::create_buffer(device, new_world_width_macro as usize),
+                voxel_util::create_texture(device, queue, new_world_width_macro as usize),
                 world_dim_x,
             );
         }
         voxel_util::set_chunks(
             queue,
-            render_resources.voxel_buf(),
+            render_resources.voxel_tex(),
             &mut world_db.chunks,
             new_world_width_macro as usize,
         );
@@ -1343,7 +1343,7 @@ impl EditorApp {
                 .callback_resources
                 .get::<RenderResources>()
                 .expect("should have render resources");
-            self.chunk_cache.update_voxels(&state.queue, r.voxel_buf());
+            self.chunk_cache.update_voxels(&state.queue, r.voxel_tex());
             if let Some(world_db) = self.world_db.as_mut() {
                 self.chunk_cache
                     .update_meshes(&state.device, &mut world_db.dw, &mut self.dw_buf);
